@@ -1,0 +1,108 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isShardaStudent() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        (request.auth.token.email.matches('.*@agra\\.sharda\\.ac\\.in$') ||
+         request.auth.token.email.matches('.*@ug\\.sharda\\.ac\\.in$') ||
+         request.auth.token.email.matches('.*@sharda\\.ac\\.in$') ||
+         request.auth.token.email.matches('.*\\@.*\\.sharda\\.ac\\.in$') ||
+         request.auth.token.email == 'mr.nikhil0988@gmail.com');
+    }
+
+    function isRideFemaleOnly(rideData) {
+      return ('femaleOnly' in rideData) && rideData.femaleOnly == true;
+    }
+
+    function isUserMale(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.gender == 'male';
+    }
+
+    function isUserFemale(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.gender == 'female';
+    }
+
+    function isDriverFemale(rideData) {
+      return isUserFemale(rideData.driverId) ||
+        (('driver' in rideData) && ('gender' in rideData.driver) && rideData.driver.gender == 'female');
+    }
+
+    function canRequestRide(rideData, reqData) {
+      let passengerMale = isUserMale(reqData.passengerId) ||
+        (('passenger' in reqData) && ('gender' in reqData.passenger) && reqData.passenger.gender == 'male');
+      let passengerFemale = isUserFemale(reqData.passengerId) ||
+        (!exists(/databases/$(database)/documents/users/$(reqData.passengerId)) &&
+         ('passenger' in reqData) && ('gender' in reqData.passenger) && reqData.passenger.gender == 'female');
+
+      return reqData.passengerId != rideData.driverId &&
+        (!isRideFemaleOnly(rideData) || passengerFemale) &&
+        !(isDriverFemale(rideData) && passengerMale);
+    }
+
+    // Connection testing endpoint for boot validation
+    match /test/{testId} {
+      allow read, write: if true;
+    }
+
+    // 1. Users collection: Verified campus profiles
+    match /users/{userId} {
+      allow read, write: if true;
+    }
+
+    // 2. Rides collection: Campus shared rides
+    match /rides/{rideId} {
+      allow read, update, delete: if true;
+      allow create: if !isRideFemaleOnly(request.resource.data) ||
+        isUserFemale(request.resource.data.driverId) ||
+        (!exists(/databases/$(database)/documents/users/$(request.resource.data.driverId)) &&
+         ('driver' in request.resource.data) && ('gender' in request.resource.data.driver) &&
+         request.resource.data.driver.gender == 'female');
+    }
+
+    // 3. Bookings collection: Ride seat reservations
+    match /bookings/{bookingId} {
+      allow read, update, delete: if true;
+      allow create: if request.resource.data.rideId is string &&
+        request.resource.data.passengerId is string &&
+        exists(/databases/$(database)/documents/rides/$(request.resource.data.rideId)) &&
+        canRequestRide(
+          get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data,
+          request.resource.data
+        );
+    }
+
+    // 4. Messages (In-App Ride Chat)
+    match /messages/{messageId} {
+      allow read, write: if true;
+    }
+
+    // 5. Ratings collection: Star reviews after completed rides
+    match /ratings/{ratingId} {
+      allow read, write: if true;
+    }
+
+    // 6. Reports collection: Safety moderation tickets
+    match /reports/{reportId} {
+      allow read, write: if true;
+    }
+
+    // 7. Blocks collection: User-to-user blocking
+    match /blocks/{blockId} {
+      allow read, write: if true;
+    }
+
+    // 8. Notifications collection: In-app alerts
+    match /notifications/{notificationId} {
+      allow read, write: if true;
+    }
+  }
+}

@@ -1,0 +1,200 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 450" width="100%" height="100%">
+  <defs>
+    <!-- Arched Text Baseline Path -->
+    <path id="badge-sawaari-arch" d="M 75 142 Q 260 48 445 142" fill="none" />
+    
+    <!-- Soft highlight for rear cowl -->
+    <linearGradient id="badge-cowl-sheen" x1="0%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#5be8df" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#00bdb2" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Warm Retro Cream Background matching the original logo art -->
+  <rect width="100%" height="100%" rx="36" fill="#faf3e3" />
+
+  <!-- Arched Brand Typography: SAWAARI -->
+  <text font-family="'Nunito', 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
+        font-weight="900"
+        font-size="68"
+        letter-spacing="5"
+        fill="#135b57">
+    <textPath href="#badge-sawaari-arch" startOffset="50%" text-anchor="middle">
+      SAWAARI
+    </textPath>
+  </text>
+
+  <!-- Motion / Speed Lines Behind Scooter -->
+  <g stroke="#135b57" stroke-width="4.5" stroke-linecap="round">
+    <line x1="102" y1="222" x2="156" y2="222" />
+    <line x1="98" y1="246" x2="154" y2="246" />
+    <line x1="58" y1="268" x2="72" y2="268" />
+    <line x1="78" y1="268" x2="120" y2="268" />
+    <line x1="80" y1="294" x2="114" y2="294" />
+  </g>
+
+  <!-- REAR WHEEL ASSEMBLY -->
+  <g id="badge-rear-wheel">
+    <circle cx="172" cy="332" r="44" fill="#135b57" />
+    <path d="M 132 346 A 44 44 0 0 0 212 346 A 44 44 0 0 1 132 346 Z" fill="#0d423f" />
+    <circle cx="172" cy="332" r="30" fill="#faf3e3" />
+    <circle cx="172" cy="332" r="17" fill="#00bdb2" />
+    <circle cx="172" cy="332" r="6" fill="#135b57" />
+  </g>
+
+  <!-- FRONT WHEEL ASSEMBLY -->
+  <g id="badge-front-wheel">
+    <circle cx="390" cy="332" r="44" fill="#135b57" />
+    <path d="M 350 346 A 44 44 0 0 0 430 346 A 44 44 0 0 1 350 346 Z" fill="#0d423f" />
+    <circle cx="390" cy="332" r="30" fill="#faf3e3" />
+    <circle cx="390" cy="332" r="17" fill="#00bdb2" />
+    <circle cx="390" cy="332" r="6" fill="#135b57" />
+  </g>
+
+  <!-- MAIN SCOOTER BODY & REAR ENGINE COWL -->
+  <path d="M 100 324
+           C 92 320, 95 301, 108 280
+           C 120 258, 142 242, 175 240
+           C 200 240, 222 246, 235 260
+           L 230 332
+           L 182 332
+           C 182 304, 155 296, 134 306
+           C 124 311, 114 322, 100 324
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Rear Cowl Top Gloss / Highlight -->
+  <path d="M 190 330
+           C 190 282, 145 264, 115 298
+           C 128 264, 160 250, 192 264
+           Z"
+        fill="url(#badge-cowl-sheen)" />
+
+  <!-- Floorboard Bottom Edge -->
+  <path d="M 224 328
+           L 338 328
+           C 346 328, 350 332, 350 336
+           L 218 336
+           C 218 332, 220 328, 224 328
+           Z"
+        fill="#135b57" />
+
+  <!-- Floorboard Turquoise Deck -->
+  <path d="M 228 324
+           L 328 324
+           L 324 332
+           L 224 332
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Under-seat Central Chassis Structure -->
+  <path d="M 205 250
+           C 240 250, 255 281, 268 324
+           L 232 324
+           C 222 290, 212 264, 195 252
+           Z"
+        fill="#00a89d" />
+
+  <!-- Front Apron / Leg Shield -->
+  <path d="M 306 324
+           C 320 286, 335 224, 342 186
+           C 345 166, 352 151, 360 151
+           C 364 151, 365 154, 364 162
+           C 360 192, 344 260, 324 324
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Front Leg Shield Inner Contour Shadow -->
+  <path d="M 330 292
+           C 340 250, 350 208, 354 172
+           C 356 184, 350 230, 338 292
+           Z"
+        fill="#135b57" />
+
+  <!-- Front Mudguard Outer Body -->
+  <path d="M 356 221
+           C 380 221, 412 251, 412 288
+           C 412 294, 408 300, 404 300
+           C 394 284, 378 262, 358 246
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Front Mudguard Inner Shadow -->
+  <path d="M 350 221
+           C 350 221, 360 226, 370 252
+           C 380 278, 390 298, 400 304
+           C 396 298, 390 282, 384 262
+           C 376 236, 364 216, 352 208
+           Z"
+        fill="#00948b" />
+
+  <!-- Scooter Saddle / Seat Cushion -->
+  <path d="M 162 218
+           C 162 211, 172 206, 185 206
+           L 278 218
+           C 292 220, 298 228, 296 236
+           L 288 244
+           C 285 248, 280 250, 270 250
+           L 175 238
+           C 165 236, 162 228, 162 218
+           Z"
+        fill="#00a89d" />
+
+  <!-- Seat Top Trim / Dark Crease -->
+  <path d="M 166 214
+           C 170 209, 178 206, 188 206
+           L 278 218
+           C 288 220, 294 224, 292 230
+           L 288 232
+           C 284 224, 275 220, 265 218
+           L 180 211
+           C 170 210, 166 212, 166 214
+           Z"
+        fill="#135b57" />
+
+  <!-- Handlebar Assembly & Headlamp Pod -->
+  <g id="badge-handlebar-unit">
+    <path d="M 338 190
+             L 352 156
+             C 354 152, 360 150, 364 152
+             L 368 156
+             C 372 160, 366 168, 360 176
+             L 348 194
+             Z"
+          fill="#00a89d" />
+
+    <path d="M 360 154
+             C 368 154, 374 160, 374 168
+             C 374 176, 368 182, 360 182
+             L 352 182
+             L 352 154
+             Z"
+          fill="#00bdb2" />
+
+    <path d="M 370 158
+             C 375 161, 378 165, 378 168
+             C 378 171, 375 175, 370 178
+             Z"
+          fill="#ffffff"
+          opacity="0.9" />
+
+    <path d="M 298 171
+             L 330 164
+             C 334 163, 336 166, 336 169
+             L 304 177
+             C 300 178, 296 175, 298 171
+             Z"
+          fill="#135b57" />
+
+    <path d="M 318 164
+             C 314 142, 305 126, 300 116"
+          stroke="#135b57"
+          stroke-width="4"
+          stroke-linecap="round"
+          fill="none" />
+
+    <ellipse cx="298" cy="114" rx="10" ry="14" transform="rotate(-25 298 114)" fill="#135b57" />
+    <ellipse cx="298" cy="114" rx="7" ry="11" transform="rotate(-25 298 114)" fill="#00bdb2" />
+    <circle cx="296" cy="111" r="2.5" fill="#ffffff" opacity="0.8" />
+  </g>
+</svg>

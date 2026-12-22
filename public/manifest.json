@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Sawaari - Campus Rides, Shared Safely",
+  "short_name": "Sawaari",
+  "description": "College ride-sharing platform for Sharda University, Agra supporting bikes, Activas, and cars.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fffbeb",
+  "theme_color": "#ea580c",
+  "icons": [
+    {
+      "src": "/assets/aistudio/42946218217_588c3573.png",
+      "sizes": "1044x884",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

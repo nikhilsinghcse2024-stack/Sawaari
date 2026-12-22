@@ -1,0 +1,6 @@
+{
+  "name": "Sawaari",
+  "description": "Campus rides, shared safely — college ride-sharing platform for Sharda University, Agra supporting bikes, Activas, and cars.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

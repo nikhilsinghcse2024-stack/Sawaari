@@ -1,0 +1,31 @@
+{
+  "users": [
+    {
+      "id": "usr_poupc0i",
+      "email": "nikhilsingh.cse2024@agra.sharda.ac.in",
+      "name": "Nikhil Singh",
+      "role": "student",
+      "phone": "+91 9217415104",
+      "phoneVerified": true,
+      "emailVerified": true,
+      "idVerified": true,
+      "govIdUploaded": true,
+      "gender": "male",
+      "branch": "Computer Science & Engineering",
+      "year": "3rd Year",
+      "avatarUrl": "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80",
+      "rating": 5,
+      "ratingCount": 0,
+      "completedRidesCount": 0,
+      "upiId": "yash77@ptyes",
+      "createdAt": "2026-09-09T17:46:28.397Z"
+    }
+  ],
+  "rides": [],
+  "bookings": [],
+  "messages": [],
+  "ratings": [],
+  "reports": [],
+  "blocks": [],
+  "notifications": []
+}

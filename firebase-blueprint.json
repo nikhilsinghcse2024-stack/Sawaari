@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Verified student or faculty user profile for Sharda University, Agra",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Firebase Auth UID of the user" },
+        "email": { "type": "string", "format": "email", "description": "Official college email ending in @agra.sharda.ac.in" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100, "description": "Official verified full name" },
+        "role": { "type": "string", "enum": ["student", "teacher"], "description": "User campus role" },
+        "phone": { "type": "string", "maxLength": 20, "description": "Mobile contact number" },
+        "phoneVerified": { "type": "boolean", "description": "Whether phone is verified" },
+        "emailVerified": { "type": "boolean", "description": "Whether college email is verified" },
+        "idVerified": { "type": "boolean", "description": "Whether student/gov ID is verified" },
+        "govIdUploaded": { "type": "boolean", "description": "Whether ID proof was uploaded" },
+        "gender": { "type": "string", "enum": ["male", "female", "other"], "description": "Gender identity" },
+        "branch": { "type": "string", "maxLength": 100, "description": "Academic branch for students" },
+        "year": { "type": "string", "maxLength": 50, "description": "Year of study" },
+        "department": { "type": "string", "maxLength": 100, "description": "Faculty department" },
+        "avatarUrl": { "type": "string", "description": "Profile photo URL" },
+        "rating": { "type": "number", "description": "Average review rating from 1 to 5" },
+        "ratingCount": { "type": "number", "description": "Total number of reviews received" },
+        "completedRidesCount": { "type": "number", "description": "Total completed rides as driver or passenger" },
+        "upiId": { "type": "string", "maxLength": 100, "description": "Personal UPI ID for cost split" },
+        "createdAt": { "type": "string", "description": "Account creation timestamp" }
+      },
+      "required": ["id", "email", "name", "role", "gender", "avatarUrl", "createdAt"]
+    },
+    "Ride": {
+      "title": "Ride",
+      "description": "Campus ride posted by a driver",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique ride identifier" },
+        "driverId": { "type": "string", "description": "UID of the driver" },
+        "driver": { "type": "object", "description": "Snapshot of driver public info" },
+        "fromLocation": { "type": "object", "description": "Origin location with lat/lng" },
+        "toLocation": { "type": "object", "description": "Destination location with lat/lng" },
+        "departureTime": { "type": "string", "description": "Scheduled departure time in ISO format" },
+        "selectedDates": { "type": "array", "description": "Dates the ride is valid for" },
+        "vehicleType": { "type": "string", "enum": ["bike", "activa", "car"], "description": "Vehicle type" },
+        "vehicleModel": { "type": "string", "maxLength": 100, "description": "Vehicle model name and color" },
+        "totalSeats": { "type": "number", "description": "Total passenger capacity" },
+        "seatsRemaining": { "type": "number", "description": "Available empty seats" },
+        "pricePerSeat": { "type": "number", "description": "Contribution cost in INR" },
+        "femaleOnly": { "type": "boolean", "description": "Whether ride is restricted to female riders" },
+        "notes": { "type": "string", "maxLength": 500, "description": "Driver instructions or route notes" },
+        "status": { "type": "string", "enum": ["upcoming", "full", "in-progress", "completed", "cancelled"], "description": "Ride lifecycle status" },
+        "createdAt": { "type": "string", "description": "Ride creation ISO string" }
+      },
+      "required": ["id", "driverId", "departureTime", "vehicleType", "totalSeats", "seatsRemaining", "pricePerSeat", "status", "createdAt"]
+    },
+    "BookingRequest": {
+      "title": "BookingRequest",
+      "description": "Ride booking request submitted by a student passenger",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique booking identifier" },
+        "rideId": { "type": "string", "description": "Target ride ID" },
+        "driverId": { "type": "string", "description": "UID of the driver" },
+        "passengerId": { "type": "string", "description": "UID of the passenger" },
+        "passenger": { "type": "object", "description": "Snapshot of passenger public profile" },
+        "seatsRequested": { "type": "number", "description": "Number of seats booked" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"], "description": "Booking request state" },
+        "message": { "type": "string", "maxLength": 300, "description": "Optional note to the driver" },
+        "driverPhone": { "type": "string", "description": "Driver contact unlocked upon acceptance" },
+        "passengerPhone": { "type": "string", "description": "Passenger contact for driver" },
+        "createdAt": { "type": "string", "description": "Booking submission timestamp" },
+        "updatedAt": { "type": "string", "description": "Last status update timestamp" }
+      },
+      "required": ["id", "rideId", "driverId", "passengerId", "seatsRequested", "status", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Direct message exchanged between driver and passenger for ride coordination",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Message ID" },
+        "rideId": { "type": "string", "description": "Associated ride ID" },
+        "senderId": { "type": "string", "description": "UID of sender" },
+        "senderName": { "type": "string", "description": "Display name of sender" },
+        "receiverId": { "type": "string", "description": "UID of recipient" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Message content" },
+        "createdAt": { "type": "string", "description": "Message timestamp" }
+      },
+      "required": ["id", "rideId", "senderId", "senderName", "receiverId", "text", "createdAt"]
+    },
+    "ReviewRating": {
+      "title": "ReviewRating",
+      "description": "Star rating and review left after a completed ride",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Rating ID" },
+        "rideId": { "type": "string", "description": "Completed ride ID" },
+        "fromUserId": { "type": "string", "description": "Author UID" },
+        "toUserId": { "type": "string", "description": "Recipient UID" },
+        "stars": { "type": "number", "description": "1 to 5 star rating" },
+        "comment": { "type": "string", "maxLength": 500, "description": "Optional review feedback" },
+        "createdAt": { "type": "string", "description": "Review submission timestamp" }
+      },
+      "required": ["id", "rideId", "fromUserId", "toUserId", "stars", "createdAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Campus safety or grievance report",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Report ID" },
+        "reporterId": { "type": "string", "description": "Complainant UID" },
+        "reportedUserId": { "type": "string", "description": "Reported user UID" },
+        "rideId": { "type": "string", "description": "Associated ride ID" },
+        "reason": { "type": "string", "maxLength": 200, "description": "Primary issue category" },
+        "description": { "type": "string", "maxLength": 1000, "description": "Detailed report description" },
+        "status": { "type": "string", "enum": ["pending_review", "investigating", "resolved"], "description": "Investigation status" },
+        "createdAt": { "type": "string", "description": "Report submission timestamp" }
+      },
+      "required": ["id", "reporterId", "reason", "description", "status", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Blocked user relation to prevent ride visibility and messaging",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Block relation ID" },
+        "blockerId": { "type": "string", "description": "UID of the user blocking" },
+        "blockedUserId": { "type": "string", "description": "UID of the blocked user" },
+        "createdAt": { "type": "string", "description": "Block creation timestamp" }
+      },
+      "required": ["id", "blockerId", "blockedUserId", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "User notification for ride updates, bookings, and reminders",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Notification ID" },
+        "userId": { "type": "string", "description": "Recipient UID" },
+        "type": { "type": "string", "description": "Notification event type" },
+        "title": { "type": "string", "maxLength": 200, "description": "Notification heading" },
+        "body": { "type": "string", "maxLength": 500, "description": "Notification message" },
+        "rideId": { "type": "string", "description": "Associated ride ID" },
+        "read": { "type": "boolean", "description": "Whether recipient has viewed this" },
+        "createdAt": { "type": "string", "description": "Notification creation timestamp" }
+      },
+      "required": ["id", "userId", "type", "title", "body", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Official campus user profile collection indexed by Firebase Auth UID"
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "Ride" },
+      "description": "Campus rides published by drivers with seat counters and route information"
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "BookingRequest" },
+      "description": "Passenger ride booking requests and driver acceptance states"
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Real-time coordination chat messages between ride participants"
+    },
+    "/ratings/{ratingId}": {
+      "schema": { "$ref": "ReviewRating" },
+      "description": "Post-ride participant feedback and star ratings"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "SafetyReport" },
+      "description": "Campus safety incident reports submitted by students or teachers"
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "UserBlock" },
+      "description": "User blocks for safety filtering"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "AppNotification" },
+      "description": "User in-app notifications and alerts"
+    }
+  }
+}

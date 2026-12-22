@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 440" width="100%" height="100%">
+  <defs>
+    <!-- Arched Text Baseline Path -->
+    <path id="sawaari-arch-path" d="M 75 135 Q 260 42 445 135" fill="none" />
+    
+    <!-- Soft highlight for rear cowl -->
+    <linearGradient id="cowl-sheen" x1="0%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#5be8df" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#00bdb2" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Arched Brand Typography: SAWAARI -->
+  <text font-family="'Nunito', 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
+        font-weight="900"
+        font-size="68"
+        letter-spacing="5"
+        fill="#135b57">
+    <textPath href="#sawaari-arch-path" startOffset="50%" text-anchor="middle">
+      SAWAARI
+    </textPath>
+  </text>
+
+  <!-- Motion / Speed Lines Behind Scooter -->
+  <g stroke="#135b57" stroke-width="4.5" stroke-linecap="round">
+    <!-- Line 1: top -->
+    <line x1="102" y1="216" x2="156" y2="216" />
+    <!-- Line 2: mid-top -->
+    <line x1="98" y1="240" x2="154" y2="240" />
+    <!-- Line 3: dashed (dot + dash) -->
+    <line x1="58" y1="262" x2="72" y2="262" />
+    <line x1="78" y1="262" x2="120" y2="262" />
+    <!-- Line 4: bottom -->
+    <line x1="80" y1="288" x2="114" y2="288" />
+  </g>
+
+  <!-- REAR WHEEL ASSEMBLY -->
+  <g id="rear-wheel">
+    <!-- Outer Dark Teal Tire -->
+    <circle cx="172" cy="326" r="44" fill="#135b57" />
+    <!-- Ground / Base Shadow on Tire -->
+    <path d="M 132 340 A 44 44 0 0 0 212 340 A 44 44 0 0 1 132 340 Z" fill="#0d423f" />
+    <!-- White Rim -->
+    <circle cx="172" cy="326" r="30" fill="#ffffff" />
+    <!-- Turquoise Hub -->
+    <circle cx="172" cy="326" r="17" fill="#00bdb2" />
+    <!-- Center Axle -->
+    <circle cx="172" cy="326" r="6" fill="#135b57" />
+  </g>
+
+  <!-- FRONT WHEEL ASSEMBLY -->
+  <g id="front-wheel">
+    <!-- Outer Dark Teal Tire -->
+    <circle cx="390" cy="326" r="44" fill="#135b57" />
+    <!-- Ground / Base Shadow on Tire -->
+    <path d="M 350 340 A 44 44 0 0 0 430 340 A 44 44 0 0 1 350 340 Z" fill="#0d423f" />
+    <!-- White Rim -->
+    <circle cx="390" cy="326" r="30" fill="#ffffff" />
+    <!-- Turquoise Hub -->
+    <circle cx="390" cy="326" r="17" fill="#00bdb2" />
+    <!-- Center Axle -->
+    <circle cx="390" cy="326" r="6" fill="#135b57" />
+  </g>
+
+  <!-- MAIN SCOOTER BODY & REAR ENGINE COWL -->
+  <!-- Bulbous rear cowl and curved tail fin -->
+  <path d="M 100 318
+           C 92 314, 95 295, 108 274
+           C 120 252, 142 236, 175 234
+           C 200 234, 222 240, 235 254
+           L 230 326
+           L 182 326
+           C 182 298, 155 290, 134 300
+           C 124 305, 114 316, 100 318
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Rear Cowl Top Gloss / Highlight (soft volumetric sheen) -->
+  <path d="M 190 324
+           C 190 276, 145 258, 115 292
+           C 128 258, 160 244, 192 258
+           Z"
+        fill="url(#cowl-sheen)" />
+
+  <!-- Floorboard Bottom Edge (Dark Teal Accent) -->
+  <path d="M 224 322
+           L 338 322
+           C 346 322, 350 326, 350 330
+           L 218 330
+           C 218 326, 220 322, 224 322
+           Z"
+        fill="#135b57" />
+
+  <!-- Floorboard Turquoise Deck -->
+  <path d="M 228 318
+           L 328 318
+           L 324 326
+           L 224 326
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Under-seat Central Chassis Structure -->
+  <path d="M 205 244
+           C 240 244, 255 275, 268 318
+           L 232 318
+           C 222 284, 212 258, 195 246
+           Z"
+        fill="#00a89d" />
+
+  <!-- Front Apron / Leg Shield (Graceful Vespa Curve) -->
+  <path d="M 306 318
+           C 320 280, 335 218, 342 180
+           C 345 160, 352 145, 360 145
+           C 364 145, 365 148, 364 156
+           C 360 186, 344 254, 324 318
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Front Leg Shield Inner Contour Shadow -->
+  <path d="M 330 286
+           C 340 244, 350 202, 354 166
+           C 356 178, 350 224, 338 286
+           Z"
+        fill="#135b57" />
+
+  <!-- Front Mudguard Outer Body -->
+  <path d="M 356 215
+           C 380 215, 412 245, 412 282
+           C 412 288, 408 294, 404 294
+           C 394 278, 378 256, 358 240
+           Z"
+        fill="#00bdb2" />
+
+  <!-- Front Mudguard Inner Shadow -->
+  <path d="M 350 215
+           C 350 215, 360 220, 370 246
+           C 380 272, 390 292, 400 298
+           C 396 292, 390 276, 384 256
+           C 376 230, 364 210, 352 202
+           Z"
+        fill="#00948b" />
+
+  <!-- Scooter Saddle / Seat Cushion -->
+  <path d="M 162 212
+           C 162 205, 172 200, 185 200
+           L 278 212
+           C 292 214, 298 222, 296 230
+           L 288 238
+           C 285 242, 280 244, 270 244
+           L 175 232
+           C 165 230, 162 222, 162 212
+           Z"
+        fill="#00a89d" />
+
+  <!-- Seat Top Trim / Dark Crease -->
+  <path d="M 166 208
+           C 170 203, 178 200, 188 200
+           L 278 212
+           C 288 214, 294 218, 292 224
+           L 288 226
+           C 284 218, 275 214, 265 212
+           L 180 205
+           C 170 204, 166 206, 166 208
+           Z"
+        fill="#135b57" />
+
+  <!-- Handlebar Assembly & Headlamp Pod -->
+  <g id="handlebar-unit">
+    <!-- Steering Stem Housing -->
+    <path d="M 338 184
+             L 352 150
+             C 354 146, 360 144, 364 146
+             L 368 150
+             C 372 154, 366 162, 360 170
+             L 348 188
+             Z"
+          fill="#00a89d" />
+
+    <!-- Headlight Housing Pod -->
+    <path d="M 360 148
+             C 368 148, 374 154, 374 162
+             C 374 170, 368 176, 360 176
+             L 352 176
+             L 352 148
+             Z"
+          fill="#00bdb2" />
+
+    <!-- Headlamp Front Glass / Lens (Soft Warm Glow) -->
+    <path d="M 370 152
+             C 375 155, 378 159, 378 162
+             C 378 165, 375 169, 370 172
+             Z"
+          fill="#ffffff"
+          opacity="0.9" />
+
+    <!-- Left Handlebar Grip -->
+    <path d="M 298 165
+             L 330 158
+             C 334 157, 336 160, 336 163
+             L 304 171
+             C 300 172, 296 169, 298 165
+             Z"
+          fill="#135b57" />
+
+    <!-- Rearview Mirror Stem & Round Head -->
+    <path d="M 318 158
+             C 314 136, 305 120, 300 110"
+          stroke="#135b57"
+          stroke-width="4"
+          stroke-linecap="round"
+          fill="none" />
+
+    <!-- Mirror Head (Retro Round Mirror Tilted) -->
+    <ellipse cx="298" cy="108" rx="10" ry="14" transform="rotate(-25 298 108)" fill="#135b57" />
+    <ellipse cx="298" cy="108" rx="7" ry="11" transform="rotate(-25 298 108)" fill="#00bdb2" />
+    <circle cx="296" cy="105" r="2.5" fill="#ffffff" opacity="0.8" />
+  </g>
+</svg>
