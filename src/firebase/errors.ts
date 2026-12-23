@@ -1,4 +1,5 @@
 import { auth } from './config';
+import { reportError } from '../utils/telemetry';
 
 export enum OperationType {
   CREATE = 'create',
@@ -48,7 +49,21 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  reportError(error, {
+    operation: `${operationType}:${path || 'unknown'}`,
+    code:
+      (error as any)?.code ||
+      (errInfo.error.includes('resource-exhausted') || errInfo.error.includes('Quota exceeded')
+        ? 'resource-exhausted'
+        : errInfo.error.includes('permission-denied') || errInfo.error.includes('Missing or insufficient permissions')
+        ? 'permission-denied'
+        : undefined),
+  });
+  console.error('Firestore Error: ', JSON.stringify({
+    operationType: errInfo.operationType,
+    path: errInfo.path,
+    error: errInfo.error,
+  }));
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -60,12 +75,22 @@ export function formatFriendlyErrorMessage(error: unknown): string {
   if (!error) return 'An unexpected error occurred. Please try again.';
   const rawMsg = error instanceof Error ? error.message : String(error);
 
+  if (rawMsg.includes('resource-exhausted') || rawMsg.includes('Quota exceeded')) {
+    return 'Sawaari is very busy right now, please try again later.';
+  }
+
   try {
     const parsed = JSON.parse(rawMsg);
     if (parsed && typeof parsed.error === 'string') {
       const inner = parsed.error;
+      if (inner.includes('resource-exhausted') || inner.includes('Quota exceeded')) {
+        return 'Sawaari is very busy right now, please try again later.';
+      }
       if (inner.includes('permission-denied') || inner.includes('Missing or insufficient permissions')) {
         return 'Access denied: Please verify that you are signed in with your official @agra.sharda.ac.in account.';
+      }
+      if (inner.includes('unavailable') || inner.includes('offline')) {
+        return 'Connection issue: Please check your internet and try again.';
       }
       if (inner.includes('Unsupported field value: undefined')) {
         return 'Invalid form data provided. Please fill out all required profile details.';
@@ -100,9 +125,12 @@ export function formatFriendlyErrorMessage(error: unknown): string {
   if (rawMsg.includes('auth/unauthorized-domain')) {
     return 'Google Sign-In is unavailable on this app address. Please sign in using your Campus Email & Password below.';
   }
-  if (rawMsg.includes('auth/network-request-failed')) {
+  if (rawMsg.includes('auth/network-request-failed') || rawMsg.includes('Failed to fetch')) {
     return 'Network connection issue. Please check your internet connection.';
   }
+  if (rawMsg.includes('permission-denied') || rawMsg.includes('Missing or insufficient permissions')) {
+    return 'You do not have permission for this action. Please sign in again with your college email.';
+  }
 
-  return rawMsg;
+  return rawMsg.length > 220 ? 'Something went wrong. Please try again.' : rawMsg;
 }

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Ride, UserProfile, BookingRequest } from '../types';
-import { InteractiveMap } from './InteractiveMap';
+import { LazyInteractiveMap } from './LazyInteractiveMap';
 import { api, formatFriendlyErrorMessage } from '../api';
 import { getRideBookingEligibility } from '../utils/rideEligibility';
 import { VehicleIcon } from './VehicleIcon';
@@ -47,6 +47,7 @@ export const RideDetailsModal: React.FC<RideDetailsModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [hasRatedDriver, setHasRatedDriver] = useState<boolean>(false);
   const [bookingLoading, setBookingLoading] = useState<boolean>(false);
+  const bookingSubmittingRef = useRef<boolean>(false);
   const [userBooking, setUserBooking] = useState<BookingRequest | null>(null);
   const [requestedSeats, setRequestedSeats] = useState<number>(1);
   const [bookingMessage, setBookingMessage] = useState<string>('');
@@ -96,12 +97,13 @@ export const RideDetailsModal: React.FC<RideDetailsModalProps> = ({
   }, [rideId, currentUser.id]);
 
   const handleRequestBooking = async () => {
-    if (!ride) return;
+    if (!ride || bookingSubmittingRef.current) return;
     const eligibility = getRideBookingEligibility(ride, currentUser, liveDriverGender);
     if (!eligibility.allowed) {
       setError(eligibility.reason || 'You are not eligible to request this ride.');
       return;
     }
+    bookingSubmittingRef.current = true;
     try {
       setBookingLoading(true);
       setError(null);
@@ -117,6 +119,7 @@ export const RideDetailsModal: React.FC<RideDetailsModalProps> = ({
     } catch (err: any) {
       setError(formatFriendlyErrorMessage(err));
     } finally {
+      bookingSubmittingRef.current = false;
       setBookingLoading(false);
     }
   };
@@ -187,7 +190,7 @@ export const RideDetailsModal: React.FC<RideDetailsModalProps> = ({
               <span>Interactive Campus Route</span>
               <span className="text-stone-400 text-[11px]">Pins & Polyline route</span>
             </div>
-            <InteractiveMap
+            <LazyInteractiveMap
               fromPoint={ride.fromLocation}
               toPoint={ride.toLocation}
               className="h-44 w-full rounded-2xl"

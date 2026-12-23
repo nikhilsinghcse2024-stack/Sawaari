@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfile, Ride, BookingRequest } from '../types';
-import { api } from '../api';
+import { api, formatFriendlyErrorMessage } from '../api';
 import { RideCard } from '../components/RideCard';
 import { VehicleIcon } from '../components/VehicleIcon';
 import {
@@ -15,7 +15,8 @@ import {
   Star,
   ShieldCheck,
   ChevronRight,
-  PlusCircle
+  PlusCircle,
+  RefreshCw
 } from 'lucide-react';
 
 interface MyRidesViewProps {
@@ -38,6 +39,7 @@ export const MyRidesView: React.FC<MyRidesViewProps> = ({
   const [timeFilter, setTimeFilter] = useState<'upcoming' | 'past'>('upcoming');
   const [roleFilter, setRoleFilter] = useState<'driver' | 'passenger'>('driver');
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [ratedPairs, setRatedPairs] = useState<Set<string>>(new Set());
   const [ridesData, setRidesData] = useState<{
     driver: { upcoming: Ride[]; past: Ride[] };
@@ -50,6 +52,7 @@ export const MyRidesView: React.FC<MyRidesViewProps> = ({
   const fetchMyRides = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [data, ratingStatus] = await Promise.all([
         api.getMyRides(currentUser.id),
         api.getMySubmittedRatings(currentUser.id).catch(() => ({ ratedPairs: [] })),
@@ -59,7 +62,7 @@ export const MyRidesView: React.FC<MyRidesViewProps> = ({
         setRatedPairs(new Set(ratingStatus.ratedPairs));
       }
     } catch (err) {
-      console.error(err);
+      setLoadError(formatFriendlyErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -67,24 +70,39 @@ export const MyRidesView: React.FC<MyRidesViewProps> = ({
 
   useEffect(() => {
     fetchMyRides();
-    const interval = setInterval(() => {
-      fetchMyRides();
-    }, 15000);
-    return () => clearInterval(interval);
   }, [currentUser.id]);
 
   return (
     <div className="space-y-4 pb-6">
       
       {/* Header */}
-      <div>
-        <h2 className="font-heading font-extrabold text-lg text-stone-900">
-          My Campus Rides
-        </h2>
-        <p className="text-xs text-stone-500">
-          Track trips, passenger approvals, in-app chats, and peer ratings
-        </p>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="font-heading font-extrabold text-lg text-stone-900">
+            My Campus Rides
+          </h2>
+          <p className="text-xs text-stone-500">
+            Track trips, passenger approvals, in-app chats, and peer ratings
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={fetchMyRides}
+          disabled={loading}
+          className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] rounded-xl border border-indigo-200 flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
       </div>
+      {loadError && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 flex items-center justify-between gap-2">
+          <span>{loadError}</span>
+          <button type="button" onClick={fetchMyRides} className="font-bold underline shrink-0 cursor-pointer">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Main Filter: Upcoming vs Past */}
       <div className="grid grid-cols-2 bg-stone-100 p-1 rounded-2xl border border-stone-200">

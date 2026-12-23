@@ -25,12 +25,16 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setLoading(true);
-    const unsubscribe = api.listenToRideMessages(rideId, (msgs) => {
-      setMessages(msgs);
-      setLoading(false);
-    });
+    const unsubscribe = api.listenToRideMessages(
+      rideId,
+      (msgs) => {
+        setMessages(msgs);
+        setLoading(false);
+      },
+      currentUser.id
+    );
     return () => unsubscribe();
-  }, [rideId]);
+  }, [rideId, currentUser.id]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });

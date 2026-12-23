@@ -1,10 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { UserProfile, ReviewRating } from '../types';
-import { api, formatFriendlyErrorMessage } from '../api';
+import React, { useState, useEffect } from 'react';
+import { UserProfile } from '../types';
+import { api, isAdminEmail, formatFriendlyErrorMessage } from '../api';
+import { PWAInstallButton } from '../components/PWAInstallUI';
 import {
   ShieldCheck,
   Star,
-  Phone,
   Mail,
   GraduationCap,
   Building,
@@ -13,25 +13,33 @@ import {
   AlertTriangle,
   UserX,
   ChevronRight,
-  Sparkles,
   Lock,
   Edit3,
   CheckCircle2,
-  Car,
   LogOut,
   CreditCard,
   Check,
   X,
   Camera,
-  Upload,
-  Image as ImageIcon
+  Download,
+  RefreshCw,
+  Bug
 } from 'lucide-react';
+
+interface PWAInstallProp {
+  isInstalled: boolean;
+  canPrompt: boolean;
+  isIOSSafari: boolean;
+  isInAppBrowser: boolean;
+  onInstall: () => Promise<'accepted' | 'dismissed' | 'unavailable'>;
+}
 
 interface ProfileViewProps {
   currentUser: UserProfile;
   onOpenSafetyTools: (tab: 'notifications' | 'report' | 'block') => void;
   onUserUpdated: (user: UserProfile) => void;
   onLogout: () => void;
+  pwaInstall?: PWAInstallProp;
 }
 
 const PRESET_AVATARS = [
@@ -45,67 +53,38 @@ const PRESET_AVATARS = [
   { id: '8', name: 'Campus Driver (Kabir)', url: 'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=200&auto=format&fit=crop&q=80' },
 ];
 
-const resizeImage = (file: File, maxWidth = 320, maxHeight = 320): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(e.target?.result as string);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
-      };
-      img.onerror = () => reject(new Error('Failed to load image'));
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
-};
-
 export const ProfileView: React.FC<ProfileViewProps> = ({
   currentUser,
   onOpenSafetyTools,
   onUserUpdated,
   onLogout,
+  pwaInstall,
 }) => {
   const [showAdminCorrection, setShowAdminCorrection] = useState(false);
   const [correctedName, setCorrectedName] = useState(currentUser.name);
   const [correctionReason, setCorrectionReason] = useState('Typo correction as per official student ID');
   const [correctionStatus, setCorrectionStatus] = useState<string | null>(null);
   const [idUploading, setIdUploading] = useState(false);
+  const [idFeedback, setIdFeedback] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
-  // Avatar Management State
+  // Report a problem state
+  const [problemText, setProblemText] = useState('');
+  const [problemSaving, setProblemSaving] = useState(false);
+  const [problemFeedback, setProblemFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Admin-only Export data state
+  const [exporting, setExporting] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Avatar Management State (preset HTTPS avatars or HTTPS URL — no Firebase Storage or large base64 blobs)
   const [showAvatarModal, setShowAvatarModal] = useState(false);
   const [avatarDraft, setAvatarDraft] = useState(currentUser.avatarUrl);
   const [customAvatarUrl, setCustomAvatarUrl] = useState('');
   const [avatarSaving, setAvatarSaving] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [avatarSuccess, setAvatarSuccess] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
 
   // Editable UPI ID State
   const [isEditingUpi, setIsEditingUpi] = useState(false);
@@ -127,28 +106,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [reviewsList, setReviewsList] = useState<any[]>([]);
   const [showReviewsList, setShowReviewsList] = useState(false);
 
-  useEffect(() => {
+  const fetchLatestStats = async () => {
     if (!currentUser?.id) return;
-    const fetchLatestStats = async () => {
-      try {
-        const data = await api.getUserRatingsData(currentUser.id);
-        if (data.ratings) setReviewsList(data.ratings);
-        if (
-          data.user &&
-          (data.user.rating !== currentUser.rating ||
-            data.user.ratingCount !== currentUser.ratingCount ||
-            data.user.completedRidesCount !== currentUser.completedRidesCount)
-        ) {
-          onUserUpdated(data.user);
-        }
-      } catch (err) {
-        // ignore
+    setStatsLoading(true);
+    try {
+      const data = await api.getUserRatingsData(currentUser.id);
+      if (data.ratings) setReviewsList(data.ratings);
+      if (
+        data.user &&
+        (data.user.rating !== currentUser.rating ||
+          data.user.ratingCount !== currentUser.ratingCount ||
+          data.user.completedRidesCount !== currentUser.completedRidesCount)
+      ) {
+        onUserUpdated(data.user);
       }
-    };
+    } catch {
+      // keep existing UI state gracefully
+    } finally {
+      setStatsLoading(false);
+    }
+  };
+
+  useEffect(() => {
     fetchLatestStats();
-    const interval = setInterval(fetchLatestStats, 6000);
-    return () => clearInterval(interval);
-  }, [currentUser?.id, currentUser?.ratingCount, currentUser?.completedRidesCount]);
+  }, [currentUser?.id]);
 
   const startEditingUpi = () => {
     const active = currentUser.upiId || `${currentUser.email.split('@')[0]}@okaxis`;
@@ -193,33 +174,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setShowAvatarModal(true);
   };
 
-  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      setAvatarError('Please select a valid image file (JPEG, PNG, WebP)');
+  const handleReportProblem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = problemText.trim();
+    if (text.length < 5) {
+      setProblemFeedback({ type: 'error', message: 'Please describe the problem in at least 5 characters.' });
       return;
     }
-
+    setProblemSaving(true);
+    setProblemFeedback(null);
     try {
-      setAvatarSaving(true);
-      setAvatarError(null);
-      const dataUrl = await resizeImage(file, 300, 300);
-      setAvatarDraft(dataUrl);
-
-      const updated = await api.updateProfile(currentUser.id, { avatarUrl: dataUrl });
-      onUserUpdated(updated);
-      setAvatarSuccess(true);
-      setTimeout(() => {
-        setShowAvatarModal(false);
-        setAvatarSuccess(false);
-      }, 1000);
+      await api.submitProblemReport(currentUser.id, text);
+      setProblemText('');
+      setProblemFeedback({ type: 'success', message: 'Thanks! Your problem report was sent to the Sawaari admin.' });
     } catch (err: any) {
-      setAvatarError(formatFriendlyErrorMessage(err));
+      setProblemFeedback({ type: 'error', message: formatFriendlyErrorMessage(err) });
     } finally {
-      setAvatarSaving(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setProblemSaving(false);
+    }
+  };
+
+  const handleAdminExport = async () => {
+    setExporting(true);
+    setExportFeedback(null);
+    try {
+      const data = await api.exportCollectionsForAdmin();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sawaari-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportFeedback({ type: 'success', message: 'Backup JSON downloaded successfully.' });
+    } catch (err: any) {
+      setExportFeedback({ type: 'error', message: formatFriendlyErrorMessage(err) });
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -249,8 +242,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setAvatarError('Please enter an image URL');
       return;
     }
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://') && !trimmed.startsWith('data:image/')) {
-      setAvatarError('Please enter a valid URL starting with https://');
+    if (!trimmed.startsWith('https://')) {
+      setAvatarError('Please enter a valid HTTPS image URL (starting with https://)');
+      return;
+    }
+    if (trimmed.length > 2048) {
+      setAvatarError('Image URL is too long (maximum 2048 characters).');
       return;
     }
     setAvatarSaving(true);
@@ -290,14 +287,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const handleSimulateIdUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       setIdUploading(true);
+      setIdFeedback(null);
       try {
         const updated = await api.updateProfile(currentUser.id, {
-          idVerified: true,
           govIdUploaded: true,
         });
         onUserUpdated(updated);
+        setIdFeedback('ID verification request logged. Verified badges are granted after admin review.');
       } catch (err: any) {
-        console.error('Failed to verify ID in Firestore:', err);
+        setIdFeedback(formatFriendlyErrorMessage(err));
       } finally {
         setIdUploading(false);
       }
@@ -447,28 +445,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
 
-        {/* Verification Badges (Email ✓, Phone ✓, ID ✓) */}
-        <div className="pt-2 border-t border-stone-100 flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Email ✓</span>
-          </span>
+        {/* Verification Badges (only real verified checks shown) */}
+        <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            {currentUser.emailVerified ? (
+              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Email verified</span>
+              </span>
+            ) : (
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                Email unverified
+              </span>
+            )}
 
-          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
-            <span>Phone OTP ✓</span>
-          </span>
-
-          {currentUser.idVerified ? (
-            <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-purple-600" />
-              <span>Gov ID / License ✓</span>
-            </span>
-          ) : (
-            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500">
-              ID pending
-            </span>
-          )}
+            {currentUser.idVerified ? (
+              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-purple-600" />
+                <span>Gov ID / License ✓</span>
+              </span>
+            ) : (
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500">
+                {currentUser.govIdUploaded ? 'ID pending review' : 'ID not verified'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={fetchLatestStats}
+            disabled={statsLoading}
+            className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${statsLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
         </div>
 
         {/* Trust Identity Note & Admin Correction Path */}
@@ -537,11 +547,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-stone-500">
-            Upload your Driving License or Aadhaar card. It is stored securely and unlocks the verified driver badge on your rides.
+            Select your Driving License or Student ID to notify the campus admin for manual verification. Files are not uploaded to cloud storage.
           </p>
           <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-stone-300 hover:border-indigo-400 rounded-2xl cursor-pointer bg-stone-50 text-xs font-bold text-stone-700 transition-colors">
             <UploadCloud className="w-4 h-4 text-indigo-600" />
-            <span>{idUploading ? 'Verifying document...' : 'Upload Driver License / ID Card'}</span>
+            <span>{idUploading ? 'Submitting request...' : 'Request ID Verification'}</span>
             <input
               type="file"
               accept="image/*,.pdf"
@@ -549,6 +559,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               className="hidden"
             />
           </label>
+          {idFeedback && (
+            <p className="text-[11px] font-semibold text-indigo-700">{idFeedback}</p>
+          )}
         </div>
       )}
 
@@ -762,6 +775,90 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </p>
       </div>
 
+      {/* REPORT A PROBLEM (Write-only ticket, no PII in telemetry) */}
+      <div className="bg-white rounded-3xl p-5 border border-stone-200/90 shadow-sm space-y-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+            <Bug className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="font-heading font-extrabold text-sm text-stone-900">
+              Report a problem
+            </h3>
+            <p className="text-[11px] text-stone-500">
+              Tell the admin if something broke or looked wrong
+            </p>
+          </div>
+        </div>
+        <form onSubmit={handleReportProblem} className="space-y-2.5">
+          <textarea
+            value={problemText}
+            onChange={(e) => setProblemText(e.target.value)}
+            maxLength={1000}
+            rows={3}
+            placeholder="Describe what happened (max 1000 characters)..."
+            className="w-full p-3 bg-stone-50 rounded-2xl border border-stone-200 text-xs text-stone-800 focus:bg-white focus:ring-2 focus:ring-indigo-400 focus:outline-none resize-none"
+          />
+          {problemFeedback && (
+            <div
+              className={`p-2.5 rounded-xl text-xs font-medium ${
+                problemFeedback.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+              }`}
+            >
+              {problemFeedback.message}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={problemSaving || problemText.trim().length < 5}
+            className="w-full py-2.5 bg-stone-900 hover:bg-black disabled:opacity-45 text-white font-heading font-bold text-xs rounded-2xl transition-colors cursor-pointer"
+          >
+            {problemSaving ? 'Sending report...' : 'Send problem report'}
+          </button>
+        </form>
+      </div>
+
+      {/* ADMIN-ONLY DATA EXPORT (Free backup without paid PITR/exports) */}
+      {isAdminEmail(currentUser.email) && (
+        <div className="bg-white rounded-3xl p-5 border border-indigo-200 shadow-sm space-y-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
+              <Download className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-heading font-extrabold text-sm text-stone-900">
+                Admin Data Backup
+              </h3>
+              <p className="text-[11px] text-stone-500">
+                Download a JSON snapshot (uses read quota — run once daily or before major updates)
+              </p>
+            </div>
+          </div>
+          {exportFeedback && (
+            <div
+              className={`p-2.5 rounded-xl text-xs font-medium ${
+                exportFeedback.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+              }`}
+            >
+              {exportFeedback.message}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={handleAdminExport}
+            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-heading font-bold text-xs rounded-2xl flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting ? 'Exporting JSON...' : 'Export data (JSON)'}</span>
+          </button>
+        </div>
+      )}
+
       {/* ACCOUNT SESSION & LOGOUT BUTTON */}
       <div className="bg-white rounded-3xl p-5 border border-stone-200/90 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
@@ -778,8 +875,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </span>
         </div>
 
-        {/* Action button: Logout */}
-        <div className="pt-2 border-t border-stone-100">
+        {/* Action buttons: Install App (hidden when installed) & Logout */}
+        <div className="pt-2 border-t border-stone-100 space-y-2.5">
+          {pwaInstall && <PWAInstallButton variant="profile" {...pwaInstall} />}
           <button
             type="button"
             onClick={() => setShowLogoutConfirm(true)}
@@ -932,36 +1030,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             )}
 
-            {/* Option 1: Direct File Upload */}
-            <div className="space-y-2">
+            {/* Option 1: Campus Preset Avatars */}
+            <div className="space-y-2 pt-1">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                Option 1: Upload from Device
-              </label>
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleAvatarFileChange}
-                accept="image/*"
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={avatarSaving}
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-heading font-bold text-xs rounded-2xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Choose Image from Camera or Files</span>
-              </button>
-              <p className="text-[10px] text-stone-400 text-center">
-                Supports JPG, PNG, WebP selfies or photos (automatically sized & optimized)
-              </p>
-            </div>
-
-            {/* Option 2: Campus Preset Avatars */}
-            <div className="space-y-2 pt-2 border-t border-stone-100">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                Option 2: Campus Avatars
+                Option 1: Campus Avatars
               </label>
               <div className="grid grid-cols-4 gap-2.5">
                 {PRESET_AVATARS.map((preset) => {
@@ -995,10 +1067,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </div>
 
-            {/* Option 3: Image Web URL */}
+            {/* Option 2: Image Web URL */}
             <form onSubmit={handleCustomUrlSubmit} className="space-y-2 pt-2 border-t border-stone-100">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500">
-                Option 3: Or Enter Image URL
+                Option 2: HTTPS Image URL
               </label>
               <div className="flex gap-2">
                 <input

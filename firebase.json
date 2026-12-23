@@ -1,0 +1,16 @@
+{
+  "firestore": {
+    "database": "ai-studio-sawaari-98ef3122-4a5b-438b-922e-176f2fba65e9",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    },
+    "ui": {
+      "enabled": true
+    },
+    "singleProjectMode": true
+  }
+}

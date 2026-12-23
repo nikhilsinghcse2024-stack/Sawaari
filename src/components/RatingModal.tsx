@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { api, formatFriendlyErrorMessage } from '../api';
 import { X, Star, CheckCircle2, ShieldCheck } from 'lucide-react';
 
@@ -25,11 +25,14 @@ export const RatingModal: React.FC<RatingModalProps> = ({
   const [hoverStars, setHoverStars] = useState<number | null>(null);
   const [comment, setComment] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<boolean>(false);
   const [updatedStats, setUpdatedStats] = useState<{ rating: number; ratingCount: number; completedRidesCount: number } | null>(null);
 
   const handleSubmit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       setLoading(true);
       setError(null);
@@ -54,6 +57,7 @@ export const RatingModal: React.FC<RatingModalProps> = ({
       }, 1500);
     } catch (err: any) {
       setError(formatFriendlyErrorMessage(err));
+      submittingRef.current = false;
       setLoading(false);
     }
   };

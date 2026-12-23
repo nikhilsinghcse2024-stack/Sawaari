@@ -9,12 +9,24 @@ import {
   query,
   where,
   orderBy,
+  limit,
+  startAfter,
   onSnapshot,
   serverTimestamp,
-  writeBatch
+  writeBatch,
+  runTransaction,
+  QueryDocumentSnapshot,
+  DocumentData
 } from 'firebase/firestore';
 import { db, auth } from './config';
 import { handleFirestoreError, OperationType } from './errors';
+import { withRetry, toMillis, toIsoStringSafe } from '../utils/resilience';
+import {
+  trackFirestoreRead,
+  trackFirestoreWrite,
+  getLastErrorCode,
+  reportError,
+} from '../utils/telemetry';
 import {
   UserProfile,
   Ride,
@@ -76,17 +88,230 @@ export function sanitizeForFirestore<T>(data: T): T {
 }
 
 // ---------------------------------------------------------------------------
-// 1. User Profiles (Firestore path: users/{userId})
+// 0. Session In-Memory Caches & Public Profile Helpers
 // ---------------------------------------------------------------------------
+
+export interface PublicProfile {
+  id: string;
+  name: string;
+  photoURL: string;
+  role?: 'student' | 'teacher';
+  gender?: 'male' | 'female' | 'other';
+  branch?: string;
+  year?: string;
+  department?: string;
+  vehicleType?: '' | VehicleType;
+  rating: number;
+  ratingCount: number;
+  completedRidesCount: number;
+  updatedAt?: string;
+}
+
+const userProfileCache = new Map<string, UserProfile>();
+const publicProfileCache = new Map<string, PublicProfile>();
+
+export function clearSessionCaches() {
+  userProfileCache.clear();
+  publicProfileCache.clear();
+}
+
+export const ADMIN_EMAIL = 'mr.nikhil0988@gmail.com';
+
+export function isAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === ADMIN_EMAIL);
+}
+
+function buildPublicProfile(profile: Partial<UserProfile> & { id: string; vehicleType?: '' | VehicleType }): PublicProfile {
+  return {
+    id: profile.id,
+    name: (profile.name || 'Campus Rider').trim().slice(0, 100),
+    photoURL: (profile.avatarUrl || '').slice(0, 2048),
+    role: profile.role === 'teacher' ? 'teacher' : 'student',
+    gender:
+      profile.gender === 'female' || profile.gender === 'male' || profile.gender === 'other'
+        ? profile.gender
+        : 'other',
+    branch: (profile.branch || '').slice(0, 100),
+    year: (profile.year || '').slice(0, 50),
+    department: (profile.department || '').slice(0, 100),
+    vehicleType: profile.vehicleType || '',
+    rating: typeof profile.rating === 'number' ? Math.min(5, Math.max(1, profile.rating)) : 5.0,
+    ratingCount: typeof profile.ratingCount === 'number' ? Math.max(0, profile.ratingCount) : 0,
+    completedRidesCount:
+      typeof profile.completedRidesCount === 'number'
+        ? Math.max(0, profile.completedRidesCount)
+        : 0,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. User Profiles (Private users/{uid} + Public publicProfiles/{uid})
+// ---------------------------------------------------------------------------
+
+export async function getPublicProfile(uid: string): Promise<PublicProfile | null> {
+  if (!uid || !auth.currentUser) return null;
+  const cached = publicProfileCache.get(uid);
+  if (cached) return cached;
+  try {
+    const snap = await withRetry(() => getDoc(doc(db, 'publicProfiles', uid)), {
+      label: 'getPublicProfile',
+    });
+    trackFirestoreRead(1, 'publicProfiles');
+    if (!snap.exists()) return null;
+    const pub = snap.data() as PublicProfile;
+    publicProfileCache.set(uid, pub);
+    return pub;
+  } catch (err) {
+    reportError(err, { operation: `get:publicProfiles/${uid}` });
+    return null;
+  }
+}
+
+export async function syncPublicProfile(profile: Partial<UserProfile> & { id: string }): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== profile.id) return;
+  try {
+    const pubRef = doc(db, 'publicProfiles', profile.id);
+    const existing = await getDoc(pubRef).catch(() => null);
+    trackFirestoreRead(1, 'publicProfiles');
+    const pub = buildPublicProfile(profile);
+    if (!existing || !existing.exists()) {
+      await setDoc(pubRef, sanitizeForFirestore({ ...pub, rating: 5.0, ratingCount: 0, completedRidesCount: 0 }));
+    } else {
+      await updateDoc(
+        pubRef,
+        sanitizeForFirestore({
+          name: pub.name,
+          photoURL: pub.photoURL,
+          branch: pub.branch,
+          year: pub.year,
+          department: pub.department,
+          vehicleType: pub.vehicleType,
+          updatedAt: pub.updatedAt,
+        })
+      );
+    }
+    trackFirestoreWrite(1, 'publicProfiles');
+    publicProfileCache.set(profile.id, pub);
+  } catch (err) {
+    reportError(err, { operation: `write:publicProfiles/${profile.id}` });
+  }
+}
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const path = `users/${uid}`;
+  if (!auth.currentUser) {
+    return null;
+  }
+  // If requesting someone else's profile, read ONLY publicProfiles/{uid} (PII stays private!)
+  if (auth.currentUser.uid !== uid && !isAdminEmail(auth.currentUser.email)) {
+    const pub = await getPublicProfile(uid);
+    if (!pub) return null;
+    return {
+      id: pub.id,
+      email: '',
+      name: pub.name,
+      role: pub.role || 'student',
+      phone: '',
+      phoneVerified: false,
+      emailVerified: true,
+      idVerified: false,
+      gender: pub.gender || 'other',
+      branch: pub.branch || '',
+      year: pub.year || '',
+      department: pub.department || '',
+      avatarUrl: pub.photoURL || '',
+      rating: pub.rating ?? 5.0,
+      ratingCount: pub.ratingCount ?? 0,
+      completedRidesCount: pub.completedRidesCount ?? 0,
+      createdAt: '',
+    };
+  }
+  const cached = userProfileCache.get(uid);
+  if (cached) return cached;
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    const snap = await withRetry(() => getDoc(doc(db, 'users', uid)), {
+      label: 'getUserProfile',
+    });
+    trackFirestoreRead(1, 'users');
     if (!snap.exists()) return null;
-    return snap.data() as UserProfile;
+    const raw = snap.data() as Partial<UserProfile>;
+    // Safe defaults for partial/legacy profile documents
+    const safeUser: UserProfile = {
+      id: raw.id || uid,
+      email: raw.email || auth.currentUser.email || '',
+      name: raw.name || auth.currentUser.displayName || 'Campus User',
+      role: raw.role === 'teacher' ? 'teacher' : 'student',
+      phone: raw.phone || '',
+      phoneVerified: Boolean(raw.phoneVerified),
+      emailVerified: raw.emailVerified ?? Boolean(auth.currentUser.emailVerified),
+      idVerified: Boolean(raw.idVerified),
+      govIdUploaded: Boolean(raw.govIdUploaded),
+      gender: raw.gender === 'female' || raw.gender === 'male' ? raw.gender : 'other',
+      branch: raw.branch || '',
+      year: raw.year || '',
+      department: raw.department || '',
+      avatarUrl: raw.avatarUrl || auth.currentUser.photoURL || '',
+      rating: typeof raw.rating === 'number' ? raw.rating : 5.0,
+      ratingCount: typeof raw.ratingCount === 'number' ? raw.ratingCount : 0,
+      completedRidesCount: typeof raw.completedRidesCount === 'number' ? raw.completedRidesCount : 0,
+      upiId: raw.upiId || '',
+      createdAt: raw.createdAt || new Date().toISOString(),
+    };
+    userProfileCache.set(uid, safeUser);
+    return safeUser;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function ensureUserAndPublicProfile(
+  uid: string,
+  email: string,
+  displayName?: string | null,
+  photoURL?: string | null
+): Promise<UserProfile | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const existing = await getUserProfile(uid).catch(() => null);
+    if (existing) {
+      // Backfill publicProfiles/{uid} on login without forcing re-registration
+      await syncPublicProfile(existing);
+      return existing;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!isCollegeEmail(cleanEmail)) return null;
+
+    const repaired: UserProfile = {
+      id: uid,
+      email: cleanEmail,
+      name: (displayName || cleanEmail.split('@')[0] || 'Campus Student').slice(0, 100),
+      role: 'student',
+      phone: '',
+      phoneVerified: false,
+      emailVerified: Boolean(auth.currentUser.emailVerified),
+      idVerified: false,
+      govIdUploaded: false,
+      gender: 'other',
+      branch: '',
+      year: '',
+      department: '',
+      avatarUrl: photoURL || '',
+      rating: 5.0,
+      ratingCount: 0,
+      completedRidesCount: 0,
+      upiId: `${cleanEmail.split('@')[0]}@okaxis`,
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'users', uid), sanitizeForFirestore(repaired), { merge: true });
+    trackFirestoreWrite(1, 'users');
+    userProfileCache.set(uid, repaired);
+    await syncPublicProfile(repaired);
+    return repaired;
+  } catch (err) {
+    reportError(err, { operation: 'ensureUserAndPublicProfile' });
+    return null;
   }
 }
 
@@ -102,20 +327,24 @@ export async function createUserProfile(profile: UserProfile): Promise<UserProfi
       ...profile,
       email: cleanEmail,
       createdAt: profile.createdAt || new Date().toISOString(),
-      rating: profile.rating ?? 5.0,
-      ratingCount: profile.ratingCount ?? 0,
-      completedRidesCount: profile.completedRidesCount ?? 0,
-      phoneVerified: profile.phoneVerified ?? true,
-      emailVerified: profile.emailVerified ?? true,
-      idVerified: profile.idVerified ?? true,
-      branch: profile.branch || '',
-      year: profile.year || '',
-      department: profile.department || '',
-      upiId: profile.upiId || `${cleanEmail.split('@')[0]}@okaxis`,
+      rating: 5.0,
+      ratingCount: 0,
+      completedRidesCount: 0,
+      phoneVerified: false,
+      emailVerified: Boolean(auth.currentUser?.emailVerified),
+      idVerified: false,
+      branch: (profile.branch || '').slice(0, 100),
+      year: (profile.year || '').slice(0, 50),
+      department: (profile.department || '').slice(0, 100),
+      avatarUrl: (profile.avatarUrl || auth.currentUser?.photoURL || '').slice(0, 2048),
+      upiId: (profile.upiId || `${cleanEmail.split('@')[0]}@okaxis`).slice(0, 100),
     };
 
     const sanitized = sanitizeForFirestore(newProfile);
-    await setDoc(doc(db, 'users', profile.id), sanitized);
+    await setDoc(doc(db, 'users', profile.id), sanitized, { merge: true });
+    trackFirestoreWrite(1, 'users');
+    userProfileCache.set(profile.id, newProfile);
+    await syncPublicProfile(newProfile);
     return newProfile;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -125,16 +354,31 @@ export async function createUserProfile(profile: UserProfile): Promise<UserProfi
 export async function updateUserProfile(uid: string, updates: Partial<UserProfile>): Promise<UserProfile> {
   const path = `users/${uid}`;
   try {
-    // Verified name and email cannot be changed
-    const safeUpdates = { ...updates };
-    delete safeUpdates.id;
-    delete safeUpdates.email;
-    delete safeUpdates.name; // Preserves verified real name invariant
+    // Only owner-editable non-privileged fields (enforced in rules too)
+    const allowed: Record<string, any> = { updatedAt: new Date().toISOString() };
+    const safeKeys: (keyof UserProfile | 'vehicleType')[] = [
+      'phone',
+      'gender',
+      'branch',
+      'year',
+      'department',
+      'avatarUrl',
+      'upiId',
+      'govIdUploaded',
+    ];
+    for (const key of safeKeys) {
+      if ((updates as any)[key] !== undefined) {
+        allowed[key] = (updates as any)[key];
+      }
+    }
 
-    const sanitized = sanitizeForFirestore(safeUpdates);
+    const sanitized = sanitizeForFirestore(allowed);
     await updateDoc(doc(db, 'users', uid), sanitized);
+    trackFirestoreWrite(1, 'users');
+    userProfileCache.delete(uid);
     const updated = await getUserProfile(uid);
     if (!updated) throw new Error('User not found after update');
+    await syncPublicProfile(updated);
     return updated;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -142,21 +386,23 @@ export async function updateUserProfile(uid: string, updates: Partial<UserProfil
 }
 
 export async function getAllUsers(): Promise<UserProfile[]> {
-  const path = 'users';
-  try {
-    const snap = await getDocs(collection(db, 'users'));
-    return snap.docs.map((d) => d.data() as UserProfile);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  // Intentionally disabled: collection-wide `list` on `users` is denied for privacy/quota.
+  // Use getPublicProfile(uid) for single-doc reads.
+  return [];
 }
 
 export function listenToUserProfile(uid: string, callback: (user: UserProfile | null) => void) {
   const path = `users/${uid}`;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    return () => {};
+  }
   return onSnapshot(
     doc(db, 'users', uid),
     (snap) => {
-      callback(snap.exists() ? (snap.data() as UserProfile) : null);
+      trackFirestoreRead(1, 'users');
+      const data = snap.exists() ? (snap.data() as UserProfile) : null;
+      if (data) userProfileCache.set(uid, data);
+      callback(data);
     },
     (err) => {
       handleFirestoreError(err, OperationType.GET, path);
@@ -168,6 +414,43 @@ export function listenToUserProfile(uid: string, callback: (user: UserProfile | 
 // 2. Rides (Firestore path: rides/{rideId})
 // ---------------------------------------------------------------------------
 
+export interface RidesPageResult {
+  rides: Ride[];
+  lastCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function getRidesPage(
+  pageSize = 20,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<RidesPageResult> {
+  const path = 'rides';
+  if (!auth.currentUser) {
+    return { rides: [], lastCursor: null, hasMore: false };
+  }
+  try {
+    const cutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const constraints: any[] = [
+      where('status', '==', 'upcoming'),
+      where('departureTime', '>=', cutoffIso),
+      orderBy('departureTime', 'asc'),
+      limit(pageSize),
+    ];
+    if (cursor) {
+      constraints.push(startAfter(cursor));
+    }
+    const snap = await withRetry(() => getDocs(query(collection(db, 'rides'), ...constraints)), {
+      label: 'getRidesPage',
+    });
+    trackFirestoreRead(snap.docs.length || 1, 'rides');
+    const rides = snap.docs.map((d) => d.data() as Ride);
+    const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return { rides, lastCursor, hasMore: snap.docs.length === pageSize };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export async function getRides(filters?: {
   from?: string;
   to?: string;
@@ -178,32 +461,38 @@ export async function getRides(filters?: {
   maxPrice?: number;
   timeWindow?: string;
   currentUserId?: string;
+  limitCount?: number;
 }): Promise<Ride[]> {
   const path = 'rides';
+  if (!auth.currentUser) {
+    return [];
+  }
   try {
-    const snap = await getDocs(collection(db, 'rides'));
+    const pageLimit = Math.min(Math.max(filters?.limitCount || 20, 1), 40);
+    const cutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const q = query(
+      collection(db, 'rides'),
+      where('status', '==', 'upcoming'),
+      where('departureTime', '>=', cutoffIso),
+      orderBy('departureTime', 'asc'),
+      limit(pageLimit)
+    );
+    const snap = await withRetry(() => getDocs(q), { label: 'getRides' });
+    trackFirestoreRead(snap.docs.length || 1, 'rides');
     let rides = snap.docs.map((d) => d.data() as Ride);
 
-    // Filter out rides that have passed
-    const now = Date.now();
-    rides = rides.filter((r) => {
-      if (r.status === 'cancelled' || r.status === 'completed') return false;
-      const rideTime = new Date(r.departureTime).getTime();
-      return !isNaN(rideTime) && rideTime >= now - 30 * 60 * 1000;
-    });
-
-    // Apply query filters in-memory
+    // Apply client-side secondary filters within the bounded page
     if (filters?.from) {
-      const q = filters.from.toLowerCase().trim();
-      rides = rides.filter((r) => r.fromLocation.name.toLowerCase().includes(q));
+      const qStr = filters.from.toLowerCase().trim();
+      rides = rides.filter((r) => (r.fromLocation?.name || '').toLowerCase().includes(qStr));
     }
     if (filters?.to) {
-      const q = filters.to.toLowerCase().trim();
-      rides = rides.filter((r) => r.toLocation.name.toLowerCase().includes(q));
+      const qStr = filters.to.toLowerCase().trim();
+      rides = rides.filter((r) => (r.toLocation?.name || '').toLowerCase().includes(qStr));
     }
     if (filters?.date) {
       rides = rides.filter((r) => {
-        const rideDate = r.departureTime.split('T')[0];
+        const rideDate = (r.departureTime || '').split('T')[0];
         return rideDate === filters.date || (r.selectedDates && r.selectedDates.includes(filters.date!));
       });
     }
@@ -229,8 +518,6 @@ export async function getRides(filters?: {
       });
     }
 
-    // Sort by departure time ascending
-    rides.sort((a, b) => new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime());
     return rides;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -238,40 +525,55 @@ export async function getRides(filters?: {
 }
 
 export function listenToRides(callback: (rides: Ride[]) => void) {
-  const path = 'rides';
-  return onSnapshot(
-    collection(db, 'rides'),
-    (snap) => {
-      const now = Date.now();
-      const rides = snap.docs
-        .map((d) => d.data() as Ride)
-        .filter((r) => {
-          if (r.status === 'cancelled' || r.status === 'completed') return false;
-          const rideTime = new Date(r.departureTime).getTime();
-          return !isNaN(rideTime) && rideTime >= now - 30 * 60 * 1000;
-        })
-        .sort((a, b) => new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime());
-      callback(rides);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  );
+  // Quota-optimized: single bounded getDocs instead of a collection-wide onSnapshot listener.
+  // Callers can refresh explicitly or use "Load more" pagination.
+  if (!auth.currentUser) {
+    callback([]);
+    return () => {};
+  }
+  let active = true;
+  getRides({ limitCount: 20 })
+    .then((rides) => {
+      if (active) callback(rides);
+    })
+    .catch(() => {
+      if (active) callback([]);
+    });
+  return () => {
+    active = false;
+  };
 }
 
 export async function getRide(id: string): Promise<{ ride: Ride; confirmedPassengersCount: number }> {
   const path = `rides/${id}`;
   try {
-    const snap = await getDoc(doc(db, 'rides', id));
+    const snap = await withRetry(() => getDoc(doc(db, 'rides', id)), { label: 'getRide' });
+    trackFirestoreRead(1, 'rides');
     if (!snap.exists()) throw new Error('Ride not found');
     const ride = snap.data() as Ride;
 
-    // Count confirmed bookings
-    const bSnap = await getDocs(query(collection(db, 'bookings'), where('rideId', '==', id)));
-    const confirmedCount = bSnap.docs
-      .map((d) => d.data() as BookingRequest)
-      .filter((b) => b.status === 'accepted')
-      .reduce((sum, b) => sum + b.seatsRequested, 0);
+    // Count confirmed bookings without triggering permission-denied for non-participants
+    let confirmedCount = Math.max(0, (ride.totalSeats || 0) - (ride.seatsRemaining || 0));
+    const viewerId = auth.currentUser?.uid;
+    if (viewerId && viewerId === ride.driverId) {
+      try {
+        const bSnap = await getDocs(
+          query(
+            collection(db, 'bookings'),
+            where('rideId', '==', id),
+            where('driverId', '==', viewerId),
+            limit(30)
+          )
+        );
+        trackFirestoreRead(bSnap.docs.length || 1, 'bookings');
+        confirmedCount = bSnap.docs
+          .map((d) => d.data() as BookingRequest)
+          .filter((b) => b.status === 'accepted')
+          .reduce((sum, b) => sum + b.seatsRequested, 0);
+      } catch {
+        // Fall back to seat counter on transient failure
+      }
+    }
 
     return { ride, confirmedPassengersCount: confirmedCount };
   } catch (error) {
@@ -459,62 +761,69 @@ export async function handleBookingDecision(
 ): Promise<BookingRequest> {
   const path = `bookings/${bookingId}`;
   try {
-    const bSnap = await getDoc(doc(db, 'bookings', bookingId));
-    if (!bSnap.exists()) throw new Error('Booking not found');
-    const booking = bSnap.data() as BookingRequest & { driverId: string };
+    // Atomic client-side transaction: prevents two riders from taking the last seat
+    const result = await runTransaction(db, async (tx) => {
+      const bookingRef = doc(db, 'bookings', bookingId);
+      const bSnap = await tx.get(bookingRef);
+      if (!bSnap.exists()) throw new Error('Booking not found');
+      const booking = bSnap.data() as BookingRequest & { driverId: string };
 
-    const rideSnap = await getDoc(doc(db, 'rides', booking.rideId));
-    if (!rideSnap.exists()) throw new Error('Ride not found');
-    const ride = rideSnap.data() as Ride;
-
-    const updates: any = {
-      status: decision,
-      updatedAt: new Date().toISOString(),
-    };
-
-    if (decision === 'accepted') {
-      // Re-verify gender eligibility before accepting any request
-      const [passengerSnap, driverSnap] = await Promise.all([
-        getDoc(doc(db, 'users', booking.passengerId)).catch(() => null),
-        getDoc(doc(db, 'users', ride.driverId)).catch(() => null),
-      ]);
-      const livePassenger =
-        passengerSnap && passengerSnap.exists() ? (passengerSnap.data() as UserProfile) : booking.passenger;
-      const liveDriver =
-        driverSnap && driverSnap.exists() ? (driverSnap.data() as UserProfile) : ride.driver;
-
-      const eligibility = getRideBookingEligibility(ride, livePassenger, liveDriver?.gender);
-      if (!eligibility.allowed) {
-        throw new Error(eligibility.reason || 'This passenger is not eligible for this ride.');
+      if (booking.status !== 'pending') {
+        throw new Error(`This booking request is already ${booking.status}.`);
       }
 
-      if (driverPhone) {
-        updates.driverPhone = driverPhone;
+      const rideRef = doc(db, 'rides', booking.rideId);
+      const rideSnap = await tx.get(rideRef);
+      if (!rideSnap.exists()) throw new Error('Ride not found');
+      const ride = rideSnap.data() as Ride;
+
+      const updates: Record<string, any> = {
+        status: decision,
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (decision === 'accepted') {
+        const eligibility = getRideBookingEligibility(ride, booking.passenger, ride.driver?.gender);
+        if (!eligibility.allowed) {
+          throw new Error(eligibility.reason || 'This passenger is not eligible for this ride.');
+        }
+        if (ride.seatsRemaining < booking.seatsRequested) {
+          throw new Error('Not enough seats left on this ride.');
+        }
+        if (driverPhone && !driverPhone.startsWith('usr_')) {
+          updates.driverPhone = driverPhone.slice(0, 20);
+        }
+        const newSeats = Math.max(0, ride.seatsRemaining - booking.seatsRequested);
+        tx.update(rideRef, {
+          seatsRemaining: newSeats,
+          status: newSeats === 0 ? 'full' : ride.status,
+        });
       }
-      // Deduct seats
-      const newSeats = Math.max(0, ride.seatsRemaining - booking.seatsRequested);
-      await updateDoc(doc(db, 'rides', booking.rideId), {
-        seatsRemaining: newSeats,
-        status: newSeats === 0 ? 'full' : ride.status,
-      });
-    }
 
-    await updateDoc(doc(db, 'bookings', bookingId), sanitizeForFirestore(updates));
-
-    // Notify passenger
-    await createNotification({
-      userId: booking.passengerId,
-      type: decision === 'accepted' ? 'booking_accepted' : 'booking_declined',
-      title: decision === 'accepted' ? 'Ride Request Accepted! 🎉' : 'Ride Request Declined',
-      body: decision === 'accepted'
-        ? `Your booking for ${ride.toLocation.name} has been confirmed. Contact info and in-app chat are now active!`
-        : `Your booking request for ${ride.toLocation.name} was not accepted by the driver.`,
-      rideId: booking.rideId,
-      read: false,
+      tx.update(bookingRef, sanitizeForFirestore(updates));
+      return {
+        updated: { ...booking, ...updates } as BookingRequest,
+        ride,
+        passengerId: booking.passengerId,
+      };
     });
 
-    const updated = (await getDoc(doc(db, 'bookings', bookingId))).data() as BookingRequest;
-    return updated;
+    trackFirestoreWrite(decision === 'accepted' ? 2 : 1, 'bookings');
+
+    // Notify passenger (non-fatal if notification write fails)
+    await createNotification({
+      userId: result.passengerId,
+      type: decision === 'accepted' ? 'booking_accepted' : 'booking_declined',
+      title: decision === 'accepted' ? 'Ride Request Accepted!' : 'Ride Request Declined',
+      body:
+        decision === 'accepted'
+          ? `Your booking for ${result.ride.toLocation?.name || 'your ride'} has been confirmed. Contact info and chat are now active!`
+          : `Your booking request for ${result.ride.toLocation?.name || 'this ride'} was not accepted by the driver.`,
+      rideId: result.ride.id,
+      read: false,
+    }).catch(() => {});
+
+    return result.updated;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -531,12 +840,16 @@ export async function getRideBookings(
 }> {
   const path = 'bookings';
   try {
-    const [rideSnap, snap] = await Promise.all([
-      getDoc(doc(db, 'rides', rideId)),
-      getDocs(query(collection(db, 'bookings'), where('rideId', '==', rideId))),
-    ]);
+    const rideSnap = await getDoc(doc(db, 'rides', rideId));
     if (!rideSnap.exists()) throw new Error('Ride not found');
     const ride = rideSnap.data() as Ride;
+    const viewerId = currentUserId || auth.currentUser?.uid;
+    const bookingsQuery = viewerId === ride.driverId
+      ? query(collection(db, 'bookings'), where('rideId', '==', rideId), where('driverId', '==', viewerId))
+      : viewerId
+      ? query(collection(db, 'bookings'), where('rideId', '==', rideId), where('passengerId', '==', viewerId))
+      : query(collection(db, 'bookings'), where('rideId', '==', rideId));
+    const snap = await getDocs(bookingsQuery);
     const all = snap.docs.map((d) => d.data() as BookingRequest);
     return {
       ride,
@@ -554,15 +867,45 @@ export function listenToRideBookings(
   callback: (bookings: BookingRequest[]) => void
 ) {
   const path = 'bookings';
-  return onSnapshot(
-    query(collection(db, 'bookings'), where('rideId', '==', rideId)),
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    callback([]);
+    return () => {};
+  }
+  let driverDocs: BookingRequest[] = [];
+  let passengerDocs: BookingRequest[] = [];
+  const emitMerged = () => {
+    const byId = new Map<string, BookingRequest>();
+    for (const b of driverDocs) byId.set(b.id, b);
+    for (const b of passengerDocs) byId.set(b.id, b);
+    callback(Array.from(byId.values()));
+  };
+  const unsubDriver = onSnapshot(
+    query(collection(db, 'bookings'), where('rideId', '==', rideId), where('driverId', '==', uid), limit(30)),
     (snap) => {
-      callback(snap.docs.map((d) => d.data() as BookingRequest));
+      trackFirestoreRead(snap.docs.length || 1, 'bookings');
+      driverDocs = snap.docs.map((d) => d.data() as BookingRequest);
+      emitMerged();
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+  const unsubPassenger = onSnapshot(
+    query(collection(db, 'bookings'), where('rideId', '==', rideId), where('passengerId', '==', uid), limit(10)),
+    (snap) => {
+      trackFirestoreRead(snap.docs.length || 1, 'bookings');
+      passengerDocs = snap.docs.map((d) => d.data() as BookingRequest);
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+  return () => {
+    unsubDriver();
+    unsubPassenger();
+  };
 }
 
 export async function getMyRides(userId: string): Promise<{
@@ -572,13 +915,27 @@ export async function getMyRides(userId: string): Promise<{
     past: { booking: BookingRequest; ride: Ride }[];
   };
 }> {
+  if (!auth.currentUser) {
+    return {
+      driver: { upcoming: [], past: [] },
+      passenger: { upcoming: [], past: [] },
+    };
+  }
   try {
-    // 1. Driver rides
-    const dSnap = await getDocs(query(collection(db, 'rides'), where('driverId', '==', userId)));
+    // 1. Driver rides (bounded)
+    const dSnap = await withRetry(
+      () => getDocs(query(collection(db, 'rides'), where('driverId', '==', userId), limit(30))),
+      { label: 'getMyRides:driver' }
+    );
+    trackFirestoreRead(dSnap.docs.length || 1, 'rides');
     const driverRides = dSnap.docs.map((d) => d.data() as Ride);
 
-    // 2. Passenger bookings
-    const pSnap = await getDocs(query(collection(db, 'bookings'), where('passengerId', '==', userId)));
+    // 2. Passenger bookings (bounded)
+    const pSnap = await withRetry(
+      () => getDocs(query(collection(db, 'bookings'), where('passengerId', '==', userId), limit(30))),
+      { label: 'getMyRides:passenger' }
+    );
+    trackFirestoreRead(pSnap.docs.length || 1, 'bookings');
     const passengerBookings = pSnap.docs.map((d) => d.data() as BookingRequest);
 
     // Fetch rides for passenger bookings
@@ -660,21 +1017,86 @@ export async function sendChatMessage(msg: {
 
 export function listenToRideMessages(
   rideId: string,
-  callback: (messages: ChatMessage[]) => void
+  callback: (messages: ChatMessage[]) => void,
+  currentUserId?: string
 ) {
   const path = 'messages';
-  return onSnapshot(
-    query(collection(db, 'messages'), where('rideId', '==', rideId)),
+  const uid = currentUserId || auth.currentUser?.uid;
+  if (!uid) {
+    callback([]);
+    return () => {};
+  }
+
+  let sentMsgs: ChatMessage[] = [];
+  let receivedMsgs: ChatMessage[] = [];
+
+  const emitMerged = () => {
+    const byId = new Map<string, ChatMessage>();
+    for (const m of sentMsgs) byId.set(m.id, m);
+    for (const m of receivedMsgs) byId.set(m.id, m);
+    const merged = Array.from(byId.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    callback(merged);
+  };
+
+  const unsubSent = onSnapshot(
+    query(collection(db, 'messages'), where('rideId', '==', rideId), where('senderId', '==', uid), limit(50)),
     (snap) => {
-      const msgs = snap.docs
-        .map((d) => d.data() as ChatMessage)
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-      callback(msgs);
+      trackFirestoreRead(snap.docs.length || 1, 'messages');
+      sentMsgs = snap.docs.map((d) => d.data() as ChatMessage);
+      emitMerged();
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+
+  const unsubReceived = onSnapshot(
+    query(collection(db, 'messages'), where('rideId', '==', rideId), where('receiverId', '==', uid), limit(50)),
+    (snap) => {
+      trackFirestoreRead(snap.docs.length || 1, 'messages');
+      receivedMsgs = snap.docs.map((d) => d.data() as ChatMessage);
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  return () => {
+    unsubSent();
+    unsubReceived();
+  };
+}
+
+export async function getMessagesForRide(
+  rideId: string,
+  currentUserId?: string
+): Promise<ChatMessage[]> {
+  const uid = currentUserId || auth.currentUser?.uid;
+  if (!uid) return [];
+  try {
+    const [sentSnap, recvSnap] = await Promise.all([
+      getDocs(query(collection(db, 'messages'), where('rideId', '==', rideId), where('senderId', '==', uid), limit(50))),
+      getDocs(query(collection(db, 'messages'), where('rideId', '==', rideId), where('receiverId', '==', uid), limit(50))),
+    ]);
+    trackFirestoreRead((sentSnap.docs.length + recvSnap.docs.length) || 1, 'messages');
+    const byId = new Map<string, ChatMessage>();
+    sentSnap.docs.forEach((d) => {
+      const m = d.data() as ChatMessage;
+      byId.set(m.id, m);
+    });
+    recvSnap.docs.forEach((d) => {
+      const m = d.data() as ChatMessage;
+      byId.set(m.id, m);
+    });
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'messages');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -688,49 +1110,29 @@ export async function submitRating(ratingData: {
   stars: number;
   comment?: string;
 }): Promise<ReviewRating> {
-  const id = `rate_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  // Deterministic ID enforces 1 rating per completed ride per user pair in Firestore rules
+  const id = `${ratingData.rideId}_${ratingData.fromUserId}_${ratingData.toUserId}`;
   const path = `ratings/${id}`;
 
   try {
-    const review: ReviewRating = {
+    const clampedStars = Math.min(5, Math.max(1, Math.round(Number(ratingData.stars) || 5)));
+    const payload = {
       id,
       rideId: ratingData.rideId,
       fromUserId: ratingData.fromUserId,
       toUserId: ratingData.toUserId,
-      stars: ratingData.stars,
-      comment: ratingData.comment || '',
-      createdAt: new Date().toISOString(),
+      stars: clampedStars,
+      comment: (ratingData.comment || '').trim().slice(0, 500),
+      createdAt: serverTimestamp(),
     };
 
-    await setDoc(doc(db, 'ratings', id), sanitizeForFirestore(review));
+    await setDoc(doc(db, 'ratings', id), payload);
+    trackFirestoreWrite(1, 'ratings');
 
-    // Recalculate recipient rating stats
-    const rSnap = await getDocs(query(collection(db, 'ratings'), where('toUserId', '==', ratingData.toUserId)));
-    const allRatings = rSnap.docs.map((d) => d.data() as ReviewRating);
-    const count = allRatings.length;
-    const avg = count > 0 ? allRatings.reduce((sum, r) => sum + r.stars, 0) / count : 5.0;
-
-    const uSnap = await getDoc(doc(db, 'users', ratingData.toUserId));
-    let updatedUser: UserProfile | undefined = undefined;
-    if (uSnap.exists()) {
-      const user = uSnap.data() as UserProfile;
-      const newRating = Math.round(avg * 10) / 10;
-      const newCount = count;
-      const newRides = (user.completedRidesCount || 0) + 1;
-      await updateDoc(doc(db, 'users', ratingData.toUserId), {
-        rating: newRating,
-        ratingCount: newCount,
-        completedRidesCount: newRides,
-      });
-      updatedUser = {
-        ...user,
-        rating: newRating,
-        ratingCount: newCount,
-        completedRidesCount: newRides,
-      };
-    }
-
-    return { ...review, user: updatedUser } as any;
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+    } as ReviewRating;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -774,12 +1176,26 @@ export async function getUserRatingsData(userId: string): Promise<{
   user: UserProfile | null;
   ratings: ReviewRating[];
 }> {
+  if (!auth.currentUser) return { user: null, ratings: [] };
   try {
     const user = await getUserProfile(userId);
-    const snap = await getDocs(query(collection(db, 'ratings'), where('toUserId', '==', userId)));
+    const snap = await withRetry(
+      () =>
+        getDocs(
+          query(collection(db, 'ratings'), where('toUserId', '==', userId), limit(30))
+        ),
+      { label: 'getUserRatingsData' }
+    );
+    trackFirestoreRead(snap.docs.length || 1, 'ratings');
     const ratings = snap.docs
-      .map((d) => d.data() as ReviewRating)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .map((d) => {
+        const data = d.data() as any;
+        return {
+          ...data,
+          createdAt: toIsoStringSafe(data.createdAt),
+        } as ReviewRating;
+      })
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     return { user, ratings };
   } catch {
     return { user: null, ratings: [] };
@@ -787,8 +1203,60 @@ export async function getUserRatingsData(userId: string): Promise<{
 }
 
 // ---------------------------------------------------------------------------
-// 6. Safety Reports & Blocks
+// 6. Safety Reports, Problem Reports & Blocks
 // ---------------------------------------------------------------------------
+
+const PROBLEM_REPORT_COOLDOWN_MS = 60 * 1000;
+let lastProblemReportAt = 0;
+
+export async function submitProblemReport(
+  reporterId: string,
+  description: string
+): Promise<SafetyReport> {
+  const now = Date.now();
+  if (now - lastProblemReportAt < PROBLEM_REPORT_COOLDOWN_MS) {
+    const waitSec = Math.ceil((PROBLEM_REPORT_COOLDOWN_MS - (now - lastProblemReportAt)) / 1000);
+    throw new Error(`Please wait ${waitSec}s before sending another problem report.`);
+  }
+  const cleanDesc = description.trim();
+  if (cleanDesc.length < 5) {
+    throw new Error('Please describe the problem in at least 5 characters.');
+  }
+  const id = `prob_${now}_${Math.random().toString(36).substring(2, 7)}`;
+  const path = `reports/${id}`;
+  try {
+    const docData = {
+      id,
+      reporterId,
+      category: 'app_problem' as const,
+      reason: 'App problem report',
+      description: cleanDesc.slice(0, 1000),
+      lastErrorCode: (getLastErrorCode() || 'none').slice(0, 80),
+      status: 'pending_review' as const,
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'reports', id), sanitizeForFirestore(docData));
+    trackFirestoreWrite(1, 'reports');
+    lastProblemReportAt = now;
+    return docData as SafetyReport;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function exportCollectionsForAdmin(): Promise<Record<string, any[]>> {
+  if (!auth.currentUser || !isAdminEmail(auth.currentUser.email)) {
+    throw new Error('Only the administrator can export app data.');
+  }
+  const names = ['users', 'publicProfiles', 'rides', 'bookings', 'ratings', 'reports'];
+  const result: Record<string, any[]> = {};
+  for (const name of names) {
+    const snap = await getDocs(query(collection(db, name), limit(500)));
+    trackFirestoreRead(snap.docs.length || 1, `export:${name}`);
+    result[name] = snap.docs.map((d) => ({ _id: d.id, ...d.data() }));
+  }
+  return result;
+}
 
 export async function submitSafetyReport(report: {
   reporterId: string;
@@ -800,17 +1268,19 @@ export async function submitSafetyReport(report: {
   const id = `rep_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const path = `reports/${id}`;
   try {
-    const docData: SafetyReport = {
+    const docData: SafetyReport & { category: 'safety' } = {
       id,
       reporterId: report.reporterId,
       reportedUserId: report.reportedUserId || '',
       rideId: report.rideId || '',
-      reason: report.reason,
-      description: report.description,
+      category: 'safety',
+      reason: report.reason.slice(0, 200),
+      description: report.description.slice(0, 1000),
       status: 'pending_review',
       createdAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'reports', id), sanitizeForFirestore(docData));
+    trackFirestoreWrite(1, 'reports');
     return docData;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -889,9 +1359,14 @@ export function listenToNotifications(
   callback: (notifs: AppNotification[]) => void
 ) {
   const path = 'notifications';
+  if (!auth.currentUser) {
+    callback([]);
+    return () => {};
+  }
   return onSnapshot(
-    query(collection(db, 'notifications'), where('userId', '==', userId)),
+    query(collection(db, 'notifications'), where('userId', '==', userId), limit(30)),
     (snap) => {
+      trackFirestoreRead(snap.docs.length || 1, 'notifications');
       const list = snap.docs
         .map((d) => d.data() as AppNotification)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -905,8 +1380,15 @@ export function listenToNotifications(
 
 export async function getNotifications(userId: string): Promise<AppNotification[]> {
   const path = 'notifications';
+  if (!auth.currentUser) {
+    return [];
+  }
   try {
-    const snap = await getDocs(query(collection(db, 'notifications'), where('userId', '==', userId)));
+    const snap = await withRetry(
+      () => getDocs(query(collection(db, 'notifications'), where('userId', '==', userId), limit(30))),
+      { label: 'getNotifications' }
+    );
+    trackFirestoreRead(snap.docs.length || 1, 'notifications');
     return snap.docs
       .map((d) => d.data() as AppNotification)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -919,6 +1401,7 @@ export async function markNotificationAsRead(id: string): Promise<void> {
   const path = `notifications/${id}`;
   try {
     await updateDoc(doc(db, 'notifications', id), { read: true });
+    trackFirestoreWrite(1, 'notifications');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -926,10 +1409,12 @@ export async function markNotificationAsRead(id: string): Promise<void> {
 
 export async function clearAllNotifications(userId: string): Promise<void> {
   try {
-    const snap = await getDocs(query(collection(db, 'notifications'), where('userId', '==', userId)));
+    const snap = await getDocs(query(collection(db, 'notifications'), where('userId', '==', userId), limit(50)));
+    trackFirestoreRead(snap.docs.length || 1, 'notifications');
     const batch = writeBatch(db);
     snap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
+    trackFirestoreWrite(snap.docs.length || 1, 'notifications');
   } catch {
     // ignore
   }
@@ -964,9 +1449,9 @@ export async function checkAndMigrateLocalData(firebaseUid: string, email: strin
             ...parsed,
             id: firebaseUid,
             email: email.trim().toLowerCase(),
-            phoneVerified: true,
-            emailVerified: true,
-            idVerified: true,
+            phoneVerified: false,
+            emailVerified: Boolean(auth.currentUser?.emailVerified),
+            idVerified: false,
             createdAt: parsed.createdAt || new Date().toISOString(),
           };
           await createUserProfile(migratedProfile);

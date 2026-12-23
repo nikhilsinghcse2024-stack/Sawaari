@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Ride, UserProfile, VehicleType, LocationPoint } from '../types';
-import { api } from '../api';
+import { api, formatFriendlyErrorMessage } from '../api';
 import { LocationInput } from '../components/LocationInput';
-import { InteractiveMap } from '../components/InteractiveMap';
+import { LazyInteractiveMap } from '../components/LazyInteractiveMap';
 import { RideCard } from '../components/RideCard';
 import { VehicleIcon } from '../components/VehicleIcon';
 import { CAMPUS_LOCATIONS, calculateDistanceKm } from '../data/campusLocations';
@@ -51,44 +51,108 @@ export const SearchView: React.FC<SearchViewProps> = ({
   // Results state
   const [rides, setRides] = useState<Ride[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [pageCursor, setPageCursor] = useState<any>(null);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+
+  const applyClientFilters = (list: Ride[]) => {
+    let out = list.filter((r) => r.status !== 'completed' && r.status !== 'cancelled');
+    if (fromPoint) {
+      const qStr = fromPoint.name.toLowerCase().trim();
+      out = out.filter((r) => (r.fromLocation?.name || '').toLowerCase().includes(qStr));
+    }
+    if (toPoint) {
+      const qStr = toPoint.name.toLowerCase().trim();
+      out = out.filter((r) => (r.toLocation?.name || '').toLowerCase().includes(qStr));
+    }
+    if (date) {
+      out = out.filter((r) => {
+        const rideDate = (r.departureTime || '').split('T')[0];
+        return rideDate === date || (r.selectedDates && r.selectedDates.includes(date));
+      });
+    }
+    if (vehicleType !== 'all') {
+      out = out.filter((r) => r.vehicleType === vehicleType);
+    }
+    if (femaleOnly) {
+      out = out.filter((r) => r.femaleOnly);
+    }
+    if (maxPrice) {
+      out = out.filter((r) => r.pricePerSeat <= maxPrice);
+    }
+    if (timeWindow !== 'all') {
+      out = out.filter((r) => {
+        const hour = new Date(r.departureTime).getHours();
+        if (timeWindow === 'morning') return hour >= 6 && hour < 12;
+        if (timeWindow === 'afternoon') return hour >= 12 && hour < 17;
+        if (timeWindow === 'evening') return hour >= 17 && hour < 22;
+        return true;
+      });
+    }
+    return out;
+  };
 
   const fetchRides = async () => {
     try {
       setLoading(true);
-      const results = await api.getRides({
-        from: fromPoint ? fromPoint.name : undefined,
-        to: toPoint ? toPoint.name : undefined,
-        date: date || undefined,
-        vehicleType: vehicleType !== 'all' ? vehicleType : undefined,
-        femaleOnly: femaleOnly || undefined,
-        maxPrice: maxPrice || undefined,
-        timeWindow: timeWindow !== 'all' ? timeWindow : undefined,
-        currentUserId: currentUser.id,
-      });
-      // The rides should be visible until the ride is completed
-      const activeRides = results.filter((r) => r.status !== 'completed' && r.status !== 'cancelled');
-      setRides(activeRides);
+      setSearchError(null);
+      const hasFilters = Boolean(fromPoint || toPoint || date || vehicleType !== 'all' || femaleOnly || timeWindow !== 'all');
+      if (!hasFilters) {
+        const page = await api.getRidesPage(20, null);
+        setRides(applyClientFilters(page.rides));
+        setPageCursor(page.lastCursor);
+        setHasMore(page.hasMore);
+      } else {
+        const results = await api.getRides({
+          from: fromPoint ? fromPoint.name : undefined,
+          to: toPoint ? toPoint.name : undefined,
+          date: date || undefined,
+          vehicleType: vehicleType !== 'all' ? vehicleType : undefined,
+          femaleOnly: femaleOnly || undefined,
+          maxPrice: maxPrice || undefined,
+          timeWindow: timeWindow !== 'all' ? timeWindow : undefined,
+          currentUserId: currentUser.id,
+          limitCount: 20,
+        });
+        const activeRides = results.filter((r) => r.status !== 'completed' && r.status !== 'cancelled');
+        setRides(activeRides);
+        setPageCursor(null);
+        setHasMore(false);
+      }
       setHasSearched(true);
     } catch (err) {
-      console.error('Failed to search rides:', err);
+      setSearchError(formatFriendlyErrorMessage(err));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoadMore = async () => {
+    if (!hasMore || loadingMore || !pageCursor) return;
+    try {
+      setLoadingMore(true);
+      setSearchError(null);
+      const page = await api.getRidesPage(20, pageCursor);
+      const filtered = applyClientFilters(page.rides);
+      setRides((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...filtered.filter((r) => !seen.has(r.id))];
+      });
+      setPageCursor(page.lastCursor);
+      setHasMore(page.hasMore);
+    } catch (err) {
+      setSearchError(formatFriendlyErrorMessage(err));
+    } finally {
+      setLoadingMore(false);
     }
   };
 
   useEffect(() => {
     fetchRides();
   }, [vehicleType, femaleOnly, timeWindow, maxPrice]);
-
-  // Live polling: refresh rides so newly published or updated rides show up live
-  useEffect(() => {
-    const timer = setInterval(() => {
-      fetchRides();
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [fromPoint, toPoint, date, vehicleType, femaleOnly, timeWindow, maxPrice]);
 
   useEffect(() => {
     if (prefillLocations) {
@@ -430,9 +494,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </button>
         </div>
 
-        <span className="text-[10px] font-semibold text-indigo-700/80 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-200/50 whitespace-nowrap shrink-0">
-          {viewMode === 'list' ? 'Live departures' : '60+ Agra Pins'}
-        </span>
+        <button
+          type="button"
+          onClick={fetchRides}
+          disabled={loading}
+          className="text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-full border border-indigo-200/60 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          <span>{viewMode === 'list' ? 'Refresh' : '60+ Agra Pins'}</span>
+        </button>
       </div>
 
       {/* MAP VIEW: Full Agra Pinpoints & Route Explorer */}
@@ -464,7 +534,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               )}
             </div>
 
-            <InteractiveMap
+            <LazyInteractiveMap
               fromPoint={fromPoint}
               toPoint={toPoint}
               singlePoint={fromPoint || toPoint}
@@ -521,6 +591,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
       ) : (
         /* Results Section (List View) */
         <div className="space-y-3">
+          {searchError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 flex items-center justify-between gap-2">
+              <span>{searchError}</span>
+              <button
+                type="button"
+                onClick={fetchRides}
+                className="font-bold underline shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="py-12 text-center">
               <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
@@ -558,6 +640,16 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   viewerGender={currentUser.gender}
                 />
               ))}
+              {hasMore && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={handleLoadMore}
+                  className="w-full py-2.5 bg-white hover:bg-stone-50 text-indigo-700 font-bold text-xs rounded-2xl border border-indigo-200 shadow-2xs disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingMore ? 'Loading more rides...' : 'Load more rides'}
+                </button>
+              )}
             </div>
           )}
         </div>

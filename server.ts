@@ -2,7 +2,6 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
-import nodemailer from "nodemailer";
 import { createServer as createViteServer } from "vite";
 import {
   UserProfile,
@@ -55,8 +54,10 @@ interface OtpStoreItem {
   lastSentAt: number;
 }
 const otpStore = new Map<string, OtpStoreItem>();
-
-let cachedTransporterInfo: { transporter: any; isTest: boolean; provider: string } | null = null;
+const otpHourlySends = new Map<string, number[]>();
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_PER_HOUR = 3;
+const OTP_EXPIRY_MS = 10 * 60 * 1000;
 
 function escapeHtml(text: string): string {
   return String(text)
@@ -76,108 +77,6 @@ function parseFromAddress(raw: string): { name: string; email: string } {
   return { name: "Sawaari Campus Rides", email: trimmed };
 }
 
-// Helper to validate SMTP hostname (must be a valid domain or IP, not a password or email)
-function isValidSmtpHostname(host?: string): boolean {
-  if (!host || typeof host !== "string") return false;
-  const trimmed = host.trim();
-  if (trimmed.includes("@") || trimmed.includes(" ") || trimmed.includes("/") || trimmed.length < 3) {
-    return false;
-  }
-  if (trimmed !== "localhost" && trimmed !== "127.0.0.1" && !trimmed.includes(".")) {
-    return false;
-  }
-  return true;
-}
-
-// Free HTTPS email delivery: Brevo (300/day free, any recipient with one verified sender)
-async function sendViaBrevo(params: {
-  to: string;
-  subject: string;
-  text: string;
-  html: string;
-}): Promise<{ messageId?: string } | null> {
-  const apiKey = process.env.BREVO_API_KEY?.trim();
-  if (!apiKey) return null;
-
-  const explicitSender =
-    process.env.BREVO_SENDER_EMAIL?.trim() ||
-    process.env.EMAIL_FROM?.trim() ||
-    process.env.SMTP_FROM?.trim() ||
-    process.env.GMAIL_USER?.trim() ||
-    "";
-  const sender = parseFromAddress(explicitSender || "Sawaari Campus Rides <no-reply@sawaari.ac.in>");
-
-  if (!sender.email || !sender.email.includes("@")) {
-    throw new Error("BREVO_SENDER_EMAIL (or EMAIL_FROM) must be set to your verified Brevo sender email.");
-  }
-
-  const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "api-key": apiKey,
-    },
-    body: JSON.stringify({
-      sender: { name: sender.name || "Sawaari Campus Rides", email: sender.email },
-      to: [{ email: params.to }],
-      subject: params.subject,
-      textContent: params.text,
-      htmlContent: params.html,
-    }),
-    signal: AbortSignal.timeout(8000),
-  });
-
-  if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
-    throw new Error(`Brevo API error (${resp.status}): ${body.slice(0, 200)}`);
-  }
-
-  const data: any = await resp.json().catch(() => ({}));
-  return { messageId: data?.messageId };
-}
-
-// Free HTTPS email delivery: Resend (3,000/month free)
-async function sendViaResend(params: {
-  to: string;
-  subject: string;
-  text: string;
-  html: string;
-}): Promise<{ messageId?: string } | null> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (!apiKey) return null;
-
-  const fromAddress =
-    process.env.RESEND_FROM?.trim() ||
-    process.env.EMAIL_FROM?.trim() ||
-    process.env.SMTP_FROM?.trim() ||
-    "Sawaari Campus Rides <onboarding@resend.dev>";
-
-  const resp = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      from: fromAddress,
-      to: [params.to],
-      subject: params.subject,
-      text: params.text,
-      html: params.html,
-    }),
-    signal: AbortSignal.timeout(8000),
-  });
-
-  if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
-    throw new Error(`Resend API error (${resp.status}): ${body.slice(0, 200)}`);
-  }
-
-  const data: any = await resp.json().catch(() => ({}));
-  return { messageId: data?.id };
-}
-
 function cleanEnvSecret(raw?: string): string {
   if (!raw) return "";
   return raw
@@ -187,154 +86,114 @@ function cleanEnvSecret(raw?: string): string {
     .trim();
 }
 
-function getNormalizedGmailCreds(): { user: string; pass: string } | null {
-  let user = cleanEnvSecret(process.env.GMAIL_USER);
-  const rawPass = cleanEnvSecret(process.env.GMAIL_APP_PASSWORD);
-  const pass = rawPass.replace(/[\s-]+/g, "");
-  if (!user || !pass) return null;
-  if (!user.includes("@")) {
-    user = `${user}@gmail.com`;
-  }
-  return { user, pass };
-}
-
-function getGmailAuthHelp(user: string, pass: string): string {
-  const is16Letters = /^[a-zA-Z]{16}$/.test(pass);
-  if (!is16Letters) {
-    return `Gmail rejected login (received ${pass.length} characters instead of a 16-letter App Password). Do not use your normal Gmail password — enable 2-Step Verification and paste a fresh 16-character Google App Password into GMAIL_APP_PASSWORD.`;
-  }
-  if (!user.toLowerCase().endsWith("@gmail.com") && !user.toLowerCase().endsWith("@googlemail.com")) {
-    return `Gmail rejected login. Make sure GMAIL_USER is the exact full Gmail address matching the account where you generated GMAIL_APP_PASSWORD.`;
-  }
-  return `Gmail rejected login. Double-check that GMAIL_USER matches the exact Google account that created GMAIL_APP_PASSWORD, 2-Step Verification is ON, and try generating a fresh App Password in Secrets.`;
-}
-
-// Free Gmail SMTP delivery (500 emails/day using a Google 16-char App Password)
-// Automatically retries port 587 STARTTLS if port 465 SSL is blocked or times out.
-async function sendViaGmail(params: {
+// HTTPS email delivery via Brevo (300 free emails/day, any recipient with one verified sender)
+async function sendViaBrevo(params: {
   to: string;
   subject: string;
   text: string;
   html: string;
-}): Promise<{ messageId?: string } | null> {
-  const creds = getNormalizedGmailCreds();
-  if (!creds) return null;
-
-  const from = `"Sawaari Campus Rides" <${creds.user}>`;
-  const message = {
-    from,
-    replyTo: creds.user,
-    to: params.to,
-    subject: params.subject,
-    text: params.text,
-    html: params.html,
-  };
-
-  const attempts = [
-    { port: 465, secure: true, requireTLS: false },
-    { port: 587, secure: false, requireTLS: true },
-  ];
-
-  let lastErr: any = null;
-  for (const cfg of attempts) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: cfg.port,
-        secure: cfg.secure,
-        requireTLS: cfg.requireTLS,
-        auth: { user: creds.user, pass: creds.pass },
-        connectionTimeout: 8000,
-        greetingTimeout: 6000,
-        socketTimeout: 10000,
-      });
-      const info = await transporter.sendMail(message);
-      return { messageId: info?.messageId };
-    } catch (err: any) {
-      lastErr = err;
-      const msg = String(err?.message || "");
-      // Auth failures (bad password / 2FA missing) won't succeed by switching ports
-      if (
-        msg.includes("535") ||
-        msg.toLowerCase().includes("invalid login") ||
-        msg.toLowerCase().includes("username and password not accepted")
-      ) {
-        const authErr = new Error(getGmailAuthHelp(creds.user, creds.pass));
-        (authErr as any).isAuthError = true;
-        throw authErr;
-      }
-      console.warn(`[Sawaari OTP Service] Gmail SMTP port ${cfg.port} failed (${msg}).`);
-    }
-  }
-  throw lastErr || new Error("Gmail SMTP delivery failed.");
-}
-
-// Email delivery helper using custom SMTP or Ethereal test mailbox fallback
-async function createMailTransporter() {
-  if (cachedTransporterInfo) {
-    return cachedTransporterInfo;
+}): Promise<{ messageId?: string }> {
+  const apiKey = cleanEnvSecret(process.env.BREVO_API_KEY);
+  if (!apiKey) {
+    throw new Error(
+      "Brevo API key is not configured. Add BREVO_API_KEY in AI Studio Settings → Secrets."
+    );
   }
 
-  // Option B: Generic SMTP configuration
-  const rawHost = process.env.SMTP_HOST;
-  const rawPort = process.env.SMTP_PORT;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const explicitSender =
+    cleanEnvSecret(process.env.BREVO_SENDER_EMAIL) ||
+    cleanEnvSecret(process.env.EMAIL_FROM) ||
+    cleanEnvSecret(process.env.SMTP_FROM) ||
+    "";
 
-  const port = parseInt(rawPort || "587", 10);
-  const isValidPort = !isNaN(port) && port > 0 && port < 65536;
-  const isValidHost = isValidSmtpHostname(rawHost);
-
-  if (isValidHost && isValidPort && user && pass) {
-    console.log(`[Sawaari OTP Service] Initializing configured SMTP transporter (${rawHost?.trim()}:${port})...`);
-    cachedTransporterInfo = {
-      transporter: nodemailer.createTransport({
-        host: rawHost?.trim(),
-        port,
-        secure: port === 465,
-        auth: { user: user.trim(), pass: pass.trim() },
-        connectionTimeout: 8000,
-        greetingTimeout: 6000,
-        socketTimeout: 10000,
-      }),
-      isTest: false,
-      provider: "smtp",
-    };
-    return cachedTransporterInfo;
+  if (!explicitSender) {
+    throw new Error(
+      "Brevo sender email is not configured. Set BREVO_SENDER_EMAIL in Settings → Secrets to your verified Brevo sender address."
+    );
   }
 
-  if (rawHost && !isValidHost) {
-    console.warn(`[Sawaari OTP Service] Notice: SMTP_HOST "${rawHost}" is not a valid hostname. Defaulting to test mailbox.`);
+  const sender = parseFromAddress(explicitSender);
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!sender.email || !emailRegex.test(sender.email)) {
+    throw new Error(
+      "BREVO_SENDER_EMAIL (or EMAIL_FROM) must be a valid verified Brevo sender email address."
+    );
   }
 
-  // Built-in zero-config Ethereal test inbox for dev/preview
+  let resp: Response;
   try {
-    const testAccount = await Promise.race([
-      nodemailer.createTestAccount(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Test account timeout")), 4000)),
-    ]);
-    cachedTransporterInfo = {
-      transporter: nodemailer.createTransport({
-        host: "smtp.ethereal.email",
-        port: 587,
-        secure: false,
-        auth: {
-          user: testAccount.user,
-          pass: testAccount.pass,
-        },
+    resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "api-key": apiKey,
+      },
+      body: JSON.stringify({
+        sender: { name: sender.name || "Sawaari Campus Rides", email: sender.email },
+        to: [{ email: params.to }],
+        subject: params.subject,
+        textContent: params.text,
+        htmlContent: params.html,
       }),
-      isTest: true,
-      provider: "ethereal",
-    };
-    return cachedTransporterInfo;
-  } catch {
-    cachedTransporterInfo = {
-      transporter: nodemailer.createTransport({ jsonTransport: true }),
-      isTest: true,
-      provider: "json",
-    };
-    return cachedTransporterInfo;
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (err: any) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new Error("Brevo email service timed out. Please try again in a moment.");
+    }
+    throw new Error("Could not reach Brevo email service. Please try again in a moment.");
   }
+
+  if (!resp.ok) {
+    const rawBody = await resp.text().catch(() => "");
+    let detail = "";
+    try {
+      const parsed = JSON.parse(rawBody);
+      detail = typeof parsed?.message === "string" ? parsed.message : "";
+    } catch {
+      detail = rawBody.slice(0, 180);
+    }
+    const safeDetail = detail ? detail.split(apiKey).join("[redacted]") : "";
+    const lowerDetail = safeDetail.toLowerCase();
+
+    if (
+      lowerDetail.includes("unrecognised ip") ||
+      lowerDetail.includes("unrecognized ip") ||
+      lowerDetail.includes("authorised_ips") ||
+      lowerDetail.includes("authorized_ips")
+    ) {
+      throw new Error(
+        "Brevo blocked this server's dynamic IP address. Open https://app.brevo.com/security/authorised_ips and click 'Deactivate' to disable IP blocking for API calls (so it keeps working across server restarts and deployments)."
+      );
+    }
+
+    if (
+      resp.status === 400 &&
+      lowerDetail.includes("sender") &&
+      (lowerDetail.includes("valid") || lowerDetail.includes("verif") || lowerDetail.includes("exist"))
+    ) {
+      throw new Error(
+        `Brevo rejected the sender email (${sender.email}). Make sure BREVO_SENDER_EMAIL matches a verified sender in https://app.brevo.com/senders/list.`
+      );
+    }
+
+    if (resp.status === 429 || lowerDetail.includes("limit") || lowerDetail.includes("quota")) {
+      throw new Error(
+        "Daily verification email limit reached on our email service. Please try again later or sign in with your password."
+      );
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(
+        `Brevo rejected the request (${resp.status})${safeDetail ? `: ${safeDetail}` : ". Verify BREVO_API_KEY in Settings → Secrets."}`
+      );
+    }
+    throw new Error(`Brevo API error (${resp.status})${safeDetail ? `: ${safeDetail}` : ""}`);
+  }
+
+  const data: any = await resp.json().catch(() => ({}));
+  return { messageId: data?.messageId };
 }
 
 async function sendStudentEmailOtp(
@@ -382,104 +241,21 @@ async function sendStudentEmailOtp(
     </div>
   `;
 
-  // 1. Try Gmail SMTP first when GMAIL_USER + GMAIL_APP_PASSWORD are set (500 free emails/day)
-  if (getNormalizedGmailCreds()) {
-    try {
-      const gmailRes = await sendViaGmail({ to: email, subject, text: textContent, html: htmlContent });
-      if (gmailRes) {
-        console.log(`[Sawaari OTP Service] Sent OTP to ${email} via Gmail SMTP.`);
-        return { success: true, messageId: gmailRes.messageId, isFallback: false, provider: "gmail" };
-      }
-    } catch (err: any) {
-      const friendlyMsg =
-        err?.message ||
-        "Gmail could not send the code. Check GMAIL_USER and your 16-character GMAIL_APP_PASSWORD in Secrets.";
-      console.warn(`[Sawaari OTP Service] Gmail delivery failed: ${friendlyMsg}`);
-      return {
-        success: false,
-        isFallback: false,
-        provider: "gmail",
-        smtpNotice: friendlyMsg,
-        error: friendlyMsg,
-      };
-    }
-  }
-
-  // 2. Try Brevo HTTPS API (free 300 emails/day, sends to any email with one verified sender)
-  if (process.env.BREVO_API_KEY?.trim()) {
-    try {
-      const brevoRes = await sendViaBrevo({ to: email, subject, text: textContent, html: htmlContent });
-      if (brevoRes) {
-        console.log(`[Sawaari OTP Service] Sent OTP to ${email} via Brevo.`);
-        return { success: true, messageId: brevoRes.messageId, isFallback: false, provider: "brevo" };
-      }
-    } catch (err: any) {
-      console.warn(`[Sawaari OTP Service] Brevo delivery failed (${err?.message || err}). Trying next provider.`);
-    }
-  }
-
-  // 3. Try Resend HTTPS API (free 3,000 emails/month)
-  if (process.env.RESEND_API_KEY?.trim()) {
-    try {
-      const resendRes = await sendViaResend({ to: email, subject, text: textContent, html: htmlContent });
-      if (resendRes) {
-        console.log(`[Sawaari OTP Service] Sent OTP to ${email} via Resend.`);
-        return { success: true, messageId: resendRes.messageId, isFallback: false, provider: "resend" };
-      }
-    } catch (err: any) {
-      console.warn(`[Sawaari OTP Service] Resend delivery failed (${err?.message || err}). Trying next provider.`);
-    }
-  }
-
-  // 4. Try Custom SMTP / Ethereal preview fallback
-  const fromAddress =
-    process.env.EMAIL_FROM?.trim() ||
-    process.env.SMTP_FROM?.trim() ||
-    '"Sawaari Campus Rides" <no-reply@sawaari.ac.in>';
-
   try {
-    const { transporter, isTest, provider } = await createMailTransporter();
-
-    const info = await transporter.sendMail({
-      from: fromAddress,
-      to: email,
-      subject,
-      text: textContent,
-      html: htmlContent,
-    });
-
-    if (!isTest) {
-      console.log(`[Sawaari OTP Service] Sent OTP to ${email} via ${provider}.`);
-      return { success: true, messageId: info?.messageId, isFallback: false, provider };
-    }
-
-    let previewUrl: string | undefined = undefined;
-    const testUrl = nodemailer.getTestMessageUrl(info);
-    if (testUrl && testUrl.startsWith("https://")) {
-      previewUrl = testUrl;
-      console.log(`[Sawaari OTP Service] Preview inbox URL for ${email}: ${previewUrl}`);
-    }
-
-    return {
-      success: true,
-      previewUrl,
-      messageId: info?.messageId,
-      isFallback: true,
-      provider,
-      smtpNotice:
-        "Using built-in test email inbox because Gmail is not connected yet. Add GMAIL_USER and GMAIL_APP_PASSWORD in Secrets to send OTPs to real student inboxes.",
-    };
+    const brevoRes = await sendViaBrevo({ to: email, subject, text: textContent, html: htmlContent });
+    console.log(`[Sawaari OTP Service] Sent OTP to ${email} via Brevo.`);
+    return { success: true, messageId: brevoRes.messageId, isFallback: false, provider: "brevo" };
   } catch (err: any) {
-    console.warn(`[Sawaari OTP Service] SMTP delivery failed (${err?.message || err}).`);
-    cachedTransporterInfo = null;
-
+    const friendlyMsg =
+      err?.message ||
+      "Brevo could not send the verification email. Check BREVO_API_KEY and BREVO_SENDER_EMAIL in Secrets.";
+    console.warn(`[Sawaari OTP Service] Brevo delivery failed: ${friendlyMsg}`);
     return {
       success: false,
-      isFallback: true,
-      provider: "none",
-      smtpNotice:
-        "Could not deliver email right now. Please try again in a moment or verify GMAIL_USER and GMAIL_APP_PASSWORD in Secrets.",
-      error: err?.message || "Email delivery failed",
+      isFallback: false,
+      provider: "brevo",
+      smtpNotice: friendlyMsg,
+      error: friendlyMsg,
     };
   }
 }
@@ -1341,64 +1117,60 @@ app.post("/api/auth/send-otp", async (req, res) => {
       });
     }
 
-    // Cooldown check: 20 seconds between sends
+    // Rate limit 1: 60-second resend cooldown per email
     const now = Date.now();
     const existingRecord = otpStore.get(cleanEmail);
-    if (existingRecord && now - existingRecord.lastSentAt < 20000) {
-      const waitSeconds = Math.ceil((20000 - (now - existingRecord.lastSentAt)) / 1000);
+    if (existingRecord && now - existingRecord.lastSentAt < OTP_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existingRecord.lastSentAt)) / 1000);
       return res.status(429).json({
         error: `Please wait ${waitSeconds}s before requesting another OTP.`,
       });
     }
 
-    // CSPRNG 6-digit OTP
+    // Rate limit 2: max 3 sends per email per hour
+    const hourAgo = now - 60 * 60 * 1000;
+    const recentSends = (otpHourlySends.get(cleanEmail) || []).filter((ts) => ts > hourAgo);
+    if (recentSends.length >= OTP_MAX_PER_HOUR) {
+      return res.status(429).json({
+        error: "You have requested the maximum of 3 verification codes this hour. Please try again later.",
+      });
+    }
+
+    // CSPRNG 6-digit OTP (10-minute expiry, max 5 wrong attempts)
     const otp = crypto.randomInt(100000, 1000000).toString();
     otpStore.set(cleanEmail, {
       otp,
-      expiresAt: now + 10 * 60 * 1000,
+      expiresAt: now + OTP_EXPIRY_MS,
       attempts: 0,
       lastSentAt: now,
     });
+    otpHourlySends.set(cleanEmail, [...recentSends, now]);
 
     const emailResult = await sendStudentEmailOtp(cleanEmail, otp);
 
     const db = loadDb();
     const existingUser = findUserByEmail(db, cleanEmail);
 
-    const isDev = process.env.NODE_ENV !== "production";
     if (!emailResult.success) {
       otpStore.delete(cleanEmail);
-      return res.status(503).json({
-        error: emailResult.smtpNotice || "Email delivery is temporarily unavailable. Please try again later.",
-      });
-    }
-    if (emailResult.isFallback && !isDev) {
-      otpStore.delete(cleanEmail);
-      return res.status(503).json({
-        error:
-          "Live email delivery is not configured yet. Please add GMAIL_USER and GMAIL_APP_PASSWORD in Secrets.",
-      });
+      // Do not consume hourly send quota if Brevo itself failed to deliver
+      otpHourlySends.set(cleanEmail, recentSends);
+      const failureMsg =
+        emailResult.smtpNotice ||
+        "Email delivery is temporarily unavailable. Please try again later.";
+      console.warn(`[Sawaari OTP] Delivery failed (${failureMsg.slice(0, 120)})`);
+      return res.status(503).json({ error: failureMsg });
     }
 
-    const responsePayload: Record<string, any> = {
+    return res.json({
       success: true,
-      message: emailResult.isFallback
-        ? `Verification code generated for ${cleanEmail} (test inbox preview mode).`
-        : `Verification code sent to ${cleanEmail}. Please check your inbox (and Spam/Junk folder).`,
+      message: `Verification code sent to ${cleanEmail}. Please check your inbox (and Spam/Junk folder).`,
       email: cleanEmail,
       isExistingUser: !!existingUser,
-      isFallback: !!emailResult.isFallback,
+      isFallback: false,
       expiresInMinutes: 10,
-    };
-
-    // Never expose OTP codes in API responses when real email delivery succeeds or in production.
-    if (emailResult.isFallback && isDev) {
-      responsePayload.previewUrl = emailResult.previewUrl;
-      responsePayload.smtpNotice = emailResult.smtpNotice;
-      responsePayload.devFallbackCode = otp;
-    }
-
-    return res.json(responsePayload);
+      cooldownSeconds: 60,
+    });
   } catch (err: any) {
     console.error("Error in /api/auth/send-otp:", err);
     return res.status(500).json({ error: "Failed to send OTP email. Please try again." });
@@ -2574,7 +2346,35 @@ app.post("/api/notifications/mark-all-read", (req, res) => {
 // VITE MIDDLEWARE SETUP
 // -------------------------------------------------------------
 async function startServer() {
-  if (process.env.NODE_ENV !== "production") {
+  const isProd = process.env.NODE_ENV === "production";
+  const publicBase = isProd
+    ? path.join(process.cwd(), "dist")
+    : path.join(process.cwd(), "public");
+
+  // Explicit PWA MIME types and cache rules (must run before Vite/static/SPA fallback)
+  app.get("/manifest.webmanifest", (_req, res) => {
+    const file = path.join(publicBase, "manifest.webmanifest");
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(file);
+  });
+
+  app.get("/sw.js", (_req, res) => {
+    const file = path.join(publicBase, "sw.js");
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/");
+    res.sendFile(file);
+  });
+
+  app.get("/offline.html", (_req, res) => {
+    const file = path.join(publicBase, "offline.html");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(file);
+  });
+
+  if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

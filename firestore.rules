@@ -2,19 +2,73 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & Domain Gate
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRatingDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 380 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isShardaStudent() {
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAllowedEmail(email) {
+      return email is string && (
+        email.matches('.*@agra\\.sharda\\.ac\\.in$') ||
+        email.matches('.*@ug\\.sharda\\.ac\\.in$') ||
+        email.matches('.*@sharda\\.ac\\.in$') ||
+        email.matches('.*@.*\\.sharda\\.ac\\.in$') ||
+        email == 'mr.nikhil0988@gmail.com'
+      );
+    }
+
+    // Single domain + email_verified restriction helper
+    function isVerifiedCampusUser() {
       return isSignedIn() &&
-        request.auth.token.email != null &&
-        (request.auth.token.email.matches('.*@agra\\.sharda\\.ac\\.in$') ||
-         request.auth.token.email.matches('.*@ug\\.sharda\\.ac\\.in$') ||
-         request.auth.token.email.matches('.*@sharda\\.ac\\.in$') ||
-         request.auth.token.email.matches('.*\\@.*\\.sharda\\.ac\\.in$') ||
-         request.auth.token.email == 'mr.nikhil0988@gmail.com');
+        request.auth.token.email_verified == true &&
+        isAllowedEmail(request.auth.token.email);
+    }
+
+    // Trusted admin check (registry doc OR verified bootstrapped admin email)
+    function isAdmin() {
+      return isVerifiedCampusUser() && (
+        request.auth.token.email == 'mr.nikhil0988@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isOptNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
     function isRideFemaleOnly(rideData) {
@@ -39,70 +93,515 @@ service cloud.firestore {
     function canRequestRide(rideData, reqData) {
       let passengerMale = isUserMale(reqData.passengerId) ||
         (('passenger' in reqData) && ('gender' in reqData.passenger) && reqData.passenger.gender == 'male');
-      let passengerFemale = isUserFemale(reqData.passengerId) ||
-        (!exists(/databases/$(database)/documents/users/$(reqData.passengerId)) &&
-         ('passenger' in reqData) && ('gender' in reqData.passenger) && reqData.passenger.gender == 'female');
+      let passengerFemale = isUserFemale(reqData.passengerId);
 
-      return reqData.passengerId != rideData.driverId &&
+      return rideData.status == 'upcoming' &&
+        rideData.seatsRemaining >= reqData.seatsRequested &&
+        reqData.passengerId != rideData.driverId &&
         (!isRideFemaleOnly(rideData) || passengerFemale) &&
         !(isDriverFemale(rideData) && passengerMale);
     }
 
-    // Connection testing endpoint for boot validation
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (called on BOTH create and update)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['id', 'email', 'name', 'role', 'gender', 'avatarUrl', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'email', 'name', 'role', 'phone', 'phoneVerified', 'emailVerified',
+          'idVerified', 'govIdUploaded', 'govIdUrl', 'gender', 'branch', 'year',
+          'department', 'avatarUrl', 'vehicleType', 'rating', 'ratingCount',
+          'completedRidesCount', 'completedRideIds', 'upiId', 'createdAt', 'updatedAt', 'isAdmin'
+        ]) &&
+        isValidId(data.id) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.role in ['student', 'teacher'] &&
+        data.gender in ['male', 'female', 'other'] &&
+        data.avatarUrl is string && data.avatarUrl.size() <= 2048 &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptString(data, 'phone', 20) &&
+        isOptString(data, 'branch', 100) &&
+        isOptString(data, 'year', 50) &&
+        isOptString(data, 'department', 100) &&
+        isOptString(data, 'upiId', 100) &&
+        isOptString(data, 'vehicleType', 20) &&
+        isOptString(data, 'govIdUrl', 512) &&
+        isOptString(data, 'updatedAt', 40) &&
+        isOptBool(data, 'phoneVerified') &&
+        isOptBool(data, 'emailVerified') &&
+        isOptBool(data, 'idVerified') &&
+        isOptBool(data, 'govIdUploaded') &&
+        isOptBool(data, 'isAdmin') &&
+        isOptNumber(data, 'rating', 1, 5) &&
+        isOptNumber(data, 'ratingCount', 0, 100000) &&
+        isOptNumber(data, 'completedRidesCount', 0, 100000) &&
+        (!('completedRideIds' in data) || (data.completedRideIds is list && data.completedRideIds.size() <= 200));
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'photoURL', 'rating', 'ratingCount']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'photoURL', 'role', 'gender', 'branch', 'year',
+          'department', 'vehicleType', 'rating', 'ratingCount', 'completedRidesCount', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.photoURL is string && data.photoURL.size() <= 2048 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 100000 &&
+        isOptString(data, 'role', 20) &&
+        (!('role' in data) || data.role in ['student', 'teacher']) &&
+        (!('gender' in data) || data.gender in ['male', 'female', 'other']) &&
+        isOptString(data, 'branch', 100) &&
+        isOptString(data, 'year', 50) &&
+        isOptString(data, 'department', 100) &&
+        isOptString(data, 'vehicleType', 20) &&
+        (!('vehicleType' in data) || data.vehicleType in ['', 'bike', 'activa', 'car']) &&
+        isOptNumber(data, 'completedRidesCount', 0, 100000) &&
+        isOptString(data, 'updatedAt', 40);
+    }
+
+    function isValidRide(data) {
+      let maxSeats = data.vehicleType == 'car' ? 4 : 1;
+      return data.keys().hasAll([
+          'id', 'driverId', 'departureTime', 'vehicleType',
+          'totalSeats', 'seatsRemaining', 'pricePerSeat', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'driverId', 'driver', 'fromLocation', 'toLocation', 'departureTime',
+          'selectedDates', 'recurringDays', 'vehicleType', 'vehicleModel',
+          'totalSeats', 'seatsRemaining', 'pricePerSeat', 'femaleOnly', 'notes', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.driverId) &&
+        data.departureTime is string && data.departureTime.size() >= 10 && data.departureTime.size() <= 40 &&
+        data.vehicleType in ['bike', 'activa', 'car'] &&
+        data.totalSeats is number && data.totalSeats >= 1 && data.totalSeats <= maxSeats &&
+        data.seatsRemaining is number && data.seatsRemaining >= 0 && data.seatsRemaining <= data.totalSeats &&
+        data.pricePerSeat is number && data.pricePerSeat >= 0 && data.pricePerSeat <= 5000 &&
+        data.status in ['upcoming', 'full', 'in-progress', 'completed', 'cancelled'] &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptBool(data, 'femaleOnly') &&
+        isOptString(data, 'vehicleModel', 100) &&
+        isOptString(data, 'notes', 500) &&
+        (!('driver' in data) || data.driver is map) &&
+        (!('fromLocation' in data) || data.fromLocation is map) &&
+        (!('toLocation' in data) || data.toLocation is map) &&
+        (!('selectedDates' in data) || (data.selectedDates is list && data.selectedDates.size() <= 31 && (data.selectedDates.size() == 0 || data.selectedDates[0] is string))) &&
+        (!('recurringDays' in data) || (data.recurringDays is list && data.recurringDays.size() <= 7 && (data.recurringDays.size() == 0 || data.recurringDays[0] is string)));
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'id', 'rideId', 'driverId', 'passengerId',
+          'seatsRequested', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rideId', 'driverId', 'passengerId', 'passenger', 'seatsRequested',
+          'status', 'message', 'driverPhone', 'passengerPhone', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.rideId) &&
+        isValidId(data.driverId) &&
+        isValidId(data.passengerId) &&
+        data.seatsRequested is number && data.seatsRequested >= 1 && data.seatsRequested <= 4 &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptString(data, 'message', 300) &&
+        isOptString(data, 'driverPhone', 20) &&
+        isOptString(data, 'passengerPhone', 20) &&
+        (!('passenger' in data) || data.passenger is map);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'rideId', 'senderId', 'senderName', 'receiverId', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'rideId', 'senderId', 'senderName', 'receiverId', 'text', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.rideId) &&
+        isValidId(data.senderId) &&
+        isValidId(data.receiverId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidRating(data) {
+      return data.keys().hasAll(['id', 'rideId', 'fromUserId', 'toUserId', 'stars', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'rideId', 'fromUserId', 'toUserId', 'stars', 'comment', 'createdAt']) &&
+        isValidRatingDocId(data.id) &&
+        isValidId(data.rideId) &&
+        isValidId(data.fromUserId) &&
+        isValidId(data.toUserId) &&
+        data.stars is number && data.stars >= 1 && data.stars <= 5 &&
+        isOptString(data, 'comment', 500) &&
+        (data.createdAt == request.time);
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['id', 'reporterId', 'reason', 'description', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'reporterId', 'reportedUserId', 'rideId', 'category',
+          'reason', 'description', 'lastErrorCode', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.reporterId) &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 200 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 1000 &&
+        data.status in ['pending_review', 'investigating', 'resolved'] &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptString(data, 'reportedUserId', 128) &&
+        isOptString(data, 'rideId', 128) &&
+        isOptString(data, 'lastErrorCode', 80) &&
+        (!('category' in data) || data.category in ['safety', 'app_problem']);
+    }
+
+    function isValidBlock(data) {
+      return data.keys().hasAll(['id', 'blockerId', 'blockedUserId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'blockerId', 'blockedUserId', 'createdAt']) &&
+        isValidRatingDocId(data.id) &&
+        isValidId(data.blockerId) &&
+        isValidId(data.blockedUserId) &&
+        data.blockerId != data.blockedUserId &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'title', 'body', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'type', 'title', 'body', 'rideId', 'read', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.type is string && data.type.size() >= 2 && data.type.size() <= 60 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+        data.read is bool &&
+        isOptString(data, 'rideId', 128) &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    // -------------------------------------------------------------------------
+    // 0. Boot Connection Check (single read-only sentinel doc)
+    // -------------------------------------------------------------------------
     match /test/{testId} {
-      allow read, write: if true;
+      allow get: if testId == 'connection';
+      allow list, create, update, delete: if false;
     }
 
-    // 1. Users collection: Verified campus profiles
+    // -------------------------------------------------------------------------
+    // 1. Admins Registry (managed in Firebase Console only)
+    // -------------------------------------------------------------------------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Private User Profiles (Owner-only PII, list ALWAYS denied)
+    // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow read, write: if true;
-    }
+      allow get: if isVerifiedCampusUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
 
-    // 2. Rides collection: Campus shared rides
-    match /rides/{rideId} {
-      allow read, update, delete: if true;
-      allow create: if !isRideFemaleOnly(request.resource.data) ||
-        isUserFemale(request.resource.data.driverId) ||
-        (!exists(/databases/$(database)/documents/users/$(request.resource.data.driverId)) &&
-         ('driver' in request.resource.data) && ('gender' in request.resource.data.driver) &&
-         request.resource.data.driver.gender == 'female');
-    }
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().id == userId &&
+        incoming().email == request.auth.token.email &&
+        (!('isAdmin' in incoming()) || incoming().isAdmin == false) &&
+        (!('rating' in incoming()) || incoming().rating == 5.0) &&
+        (!('ratingCount' in incoming()) || incoming().ratingCount == 0) &&
+        (!('completedRidesCount' in incoming()) || incoming().completedRidesCount == 0);
 
-    // 3. Bookings collection: Ride seat reservations
-    match /bookings/{bookingId} {
-      allow read, update, delete: if true;
-      allow create: if request.resource.data.rideId is string &&
-        request.resource.data.passengerId is string &&
-        exists(/databases/$(database)/documents/rides/$(request.resource.data.rideId)) &&
-        canRequestRide(
-          get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data,
-          request.resource.data
+      allow update: if isVerifiedCampusUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'gender', 'branch', 'year', 'department',
+              'avatarUrl', 'vehicleType', 'upiId', 'govIdUploaded', 'updatedAt'
+            ])
+          )
         );
+
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 4. Messages (In-App Ride Chat)
+    // -------------------------------------------------------------------------
+    // 3. Public Profiles (Non-PII card, single-doc get only, list denied)
+    // -------------------------------------------------------------------------
+    match /publicProfiles/{userId} {
+      allow get: if isVerifiedCampusUser() && isValidId(userId);
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().id == userId &&
+        incoming().rating == 5.0 &&
+        incoming().ratingCount == 0 &&
+        (!('completedRidesCount' in incoming()) || incoming().completedRidesCount == 0);
+
+      allow update: if isVerifiedCampusUser() &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().id == existing().id && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'photoURL', 'branch', 'year', 'department', 'vehicleType', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Rides (Upcoming/active browsable; owner manages; atomic seat tx)
+    // -------------------------------------------------------------------------
+    match /rides/{rideId} {
+      allow get: if isVerifiedCampusUser() && isValidId(rideId);
+      allow list: if isVerifiedCampusUser() && (
+        existing().status in ['upcoming', 'full', 'in-progress'] ||
+        existing().driverId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(rideId) &&
+        isValidRide(incoming()) &&
+        incoming().id == rideId &&
+        incoming().driverId == request.auth.uid &&
+        incoming().status == 'upcoming' &&
+        incoming().seatsRemaining == incoming().totalSeats && (
+          !isRideFemaleOnly(incoming()) ||
+          isUserFemale(request.auth.uid)
+        );
+
+      allow update: if isVerifiedCampusUser() &&
+        isValidId(rideId) &&
+        isValidRide(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().driverId == existing().driverId &&
+        incoming().totalSeats == existing().totalSeats &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() || (
+            // Terminal state lock: completed/cancelled rides cannot be changed by non-admins
+            !(existing().status in ['completed', 'cancelled']) &&
+            existing().driverId == request.auth.uid && (
+              // Action 1: Driver updates ride status (e.g., completed or cancelled)
+              incoming().diff(existing()).affectedKeys().hasOnly(['status']) ||
+              // Action 2: Driver updates seat count & status atomically during booking accept
+              incoming().diff(existing()).affectedKeys().hasOnly(['seatsRemaining', 'status']) ||
+              // Action 3: Driver updates notes or departure info before completion
+              incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'vehicleModel', 'pricePerSeat'])
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(rideId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Bookings (Driver or Passenger scoped; female-only enforced)
+    // -------------------------------------------------------------------------
+    match /bookings/{bookingId} {
+      allow get: if isVerifiedCampusUser() && isValidId(bookingId) && (
+        existing().passengerId == request.auth.uid ||
+        existing().driverId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isVerifiedCampusUser() && (
+        existing().passengerId == request.auth.uid ||
+        existing().driverId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().id == bookingId &&
+        incoming().passengerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        exists(/databases/$(database)/documents/rides/$(incoming().rideId)) &&
+        incoming().driverId == get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.driverId &&
+        canRequestRide(get(/databases/$(database)/documents/rides/$(incoming().rideId)).data, incoming());
+
+      allow update: if isVerifiedCampusUser() &&
+        isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().rideId == existing().rideId &&
+        incoming().driverId == existing().driverId &&
+        incoming().passengerId == existing().passengerId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() || (
+            // Terminal state lock for non-admins
+            !(existing().status in ['declined', 'cancelled']) && (
+              // Action 1: Driver accepts or declines pending request
+              (existing().driverId == request.auth.uid &&
+               existing().status == 'pending' &&
+               incoming().status in ['accepted', 'declined'] &&
+               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'driverPhone', 'updatedAt'])) ||
+              // Action 2: Passenger cancels their own pending/accepted request
+              (existing().passengerId == request.auth.uid &&
+               incoming().status == 'cancelled' &&
+               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Messages (Immutable ride chat scoped to sender/receiver)
+    // -------------------------------------------------------------------------
     match /messages/{messageId} {
-      allow read, write: if true;
+      allow get: if isVerifiedCampusUser() && isValidId(messageId) && (
+        existing().senderId == request.auth.uid ||
+        existing().receiverId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isVerifiedCampusUser() && (
+        existing().senderId == request.auth.uid ||
+        existing().receiverId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(messageId) &&
+        isValidMessage(incoming()) &&
+        incoming().id == messageId &&
+        incoming().senderId == request.auth.uid &&
+        incoming().senderId != incoming().receiverId &&
+        exists(/databases/$(database)/documents/rides/$(incoming().rideId));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
     }
 
-    // 5. Ratings collection: Star reviews after completed rides
+    // -------------------------------------------------------------------------
+    // 7. Ratings (1 per completed ride per user pair, serverTimestamp only)
+    // -------------------------------------------------------------------------
     match /ratings/{ratingId} {
-      allow read, write: if true;
+      allow get: if isVerifiedCampusUser() && isValidRatingDocId(ratingId);
+      allow list: if isVerifiedCampusUser() && (
+        existing().fromUserId == request.auth.uid ||
+        existing().toUserId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidRatingDocId(ratingId) &&
+        isValidRating(incoming()) &&
+        incoming().fromUserId == request.auth.uid &&
+        incoming().fromUserId != incoming().toUserId &&
+        ratingId == (incoming().rideId + '_' + incoming().fromUserId + '_' + incoming().toUserId) &&
+        exists(/databases/$(database)/documents/rides/$(incoming().rideId)) &&
+        get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.status == 'completed';
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidRatingDocId(ratingId);
     }
 
-    // 6. Reports collection: Safety moderation tickets
+    // -------------------------------------------------------------------------
+    // 8. Reports (Safety reports owner-read; app_problem tickets write-only)
+    // -------------------------------------------------------------------------
     match /reports/{reportId} {
-      allow read, write: if true;
+      allow get: if isVerifiedCampusUser() && isValidId(reportId) && (
+        isAdmin() || (
+          existing().reporterId == request.auth.uid &&
+          (!('category' in existing()) || existing().category != 'app_problem')
+        )
+      );
+      allow list: if isVerifiedCampusUser() && (
+        isAdmin() || (
+          existing().reporterId == request.auth.uid &&
+          (!('category' in existing()) || existing().category != 'app_problem')
+        )
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'pending_review';
+
+      allow update: if isAdmin() && isValidId(reportId) && isValidReport(incoming());
+      allow delete: if isAdmin() && isValidId(reportId);
     }
 
-    // 7. Blocks collection: User-to-user blocking
+    // -------------------------------------------------------------------------
+    // 9. Blocks (Owner-only)
+    // -------------------------------------------------------------------------
     match /blocks/{blockId} {
-      allow read, write: if true;
+      allow get: if isVerifiedCampusUser() && isValidRatingDocId(blockId) && (
+        existing().blockerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedCampusUser() && (
+        existing().blockerId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidRatingDocId(blockId) &&
+        isValidBlock(incoming()) &&
+        incoming().id == blockId &&
+        incoming().blockerId == request.auth.uid;
+
+      allow update: if false;
+      allow delete: if isVerifiedCampusUser() && isValidRatingDocId(blockId) && (
+        existing().blockerId == request.auth.uid || isAdmin()
+      );
     }
 
-    // 8. Notifications collection: In-app alerts
+    // -------------------------------------------------------------------------
+    // 10. Notifications (Recipient-only read/update/delete)
+    // -------------------------------------------------------------------------
     match /notifications/{notificationId} {
-      allow read, write: if true;
+      allow get: if isVerifiedCampusUser() && isValidId(notificationId) && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedCampusUser() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedCampusUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == notificationId &&
+        incoming().read == false && (
+          incoming().userId == request.auth.uid ||
+          (
+            ('rideId' in incoming()) &&
+            incoming().rideId is string &&
+            incoming().rideId.size() > 0 &&
+            exists(/databases/$(database)/documents/rides/$(incoming().rideId))
+          )
+        );
+
+      allow update: if isVerifiedCampusUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+
+      allow delete: if isVerifiedCampusUser() && isValidId(notificationId) && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
     }
   }
 }

@@ -19,10 +19,25 @@ import { DepartureReminderPopup } from './components/DepartureReminderPopup';
 import { sendLocalBrowserNotification } from './utils/browserNotifications';
 import { isEmbeddedWebView } from './utils/platform';
 import { SawaariLogo } from './components/SawaariLogo';
-import { Download } from 'lucide-react';
+import { OfflineBanner } from './components/OfflineBanner';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { registerServiceWorker, SWUpdateController } from './utils/registerSW';
+import {
+  PWAInstallBanner,
+  PWAUpdateToast,
+  PWAInstalledToast,
+} from './components/PWAInstallUI';
+import {
+  subscribeQuotaExceeded,
+  setTelemetryContext,
+  logAnalyticsEvent,
+  getDevQuotaSummary,
+} from './utils/telemetry';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [firebaseUserUid, setFirebaseUserUid] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [activeTab, setActiveTab] = useState<NavigationTab>('home');
   const [rides, setRides] = useState<Ride[]>([]);
@@ -64,9 +79,15 @@ export default function App() {
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
 
-  // PWA install prompt
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showInstallBanner, setShowInstallBanner] = useState(false);
+  // PWA install & service worker update state
+  const pwa = usePWAInstall();
+  const [swUpdate, setSwUpdate] = useState<SWUpdateController | null>(null);
+  const [swUpdateDismissed, setSwUpdateDismissed] = useState(false);
+
+  // Quota protection & dev-only read/write monitor
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [showDevQuota, setShowDevQuota] = useState(false);
+  const [devQuota, setDevQuota] = useState(() => getDevQuotaSummary());
 
   // Dark / Light theme state persisted in localStorage
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -89,11 +110,29 @@ export default function App() {
     }
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute('content', isDark ? '#0b1120' : '#135b57');
+      themeMeta.setAttribute('content', isDark ? '#0b1120' : '#17BFB6');
     }
   }, [isDark]);
 
   const handleToggleTheme = () => setIsDark((prev) => !prev);
+
+  // Telemetry screen/user context & quota-exceeded listener
+  useEffect(() => {
+    setTelemetryContext({ screen: activeTab, uid: currentUser?.id || null });
+    logAnalyticsEvent('screen_view', { screen: activeTab });
+  }, [activeTab, currentUser?.id]);
+
+  useEffect(() => {
+    const unsubQuota = subscribeQuotaExceeded((active) => setQuotaExceeded(active));
+    return unsubQuota;
+  }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || !showDevQuota) return;
+    setDevQuota(getDevQuotaSummary());
+    const t = setInterval(() => setDevQuota(getDevQuotaSummary()), 2000);
+    return () => clearInterval(t);
+  }, [showDevQuota]);
 
   // 1. Initial Boot: Validate Firestore connection & Restore Verified Session (HttpOnly cookie or Firebase Auth)
   useEffect(() => {
@@ -114,6 +153,9 @@ export default function App() {
 
     // Subscribe to Firebase Auth state & fall back to server HttpOnly session cookie (used by Median.co APKs)
     const unsubscribeAuth = api.onAuthChanged(async (firebaseUser) => {
+      if (!cancelled) {
+        setFirebaseUserUid(firebaseUser?.uid || null);
+      }
       if (!firebaseUser) {
         const sessionUser = await api.getSessionUser();
         if (!cancelled) {
@@ -128,6 +170,18 @@ export default function App() {
 
         if (!profile && firebaseUser.email) {
           profile = await api.checkAndMigrateLocalData(firebaseUser.uid, firebaseUser.email);
+        }
+
+        if (firebaseUser.email) {
+          const ensured = await api.ensureUserAndPublicProfile(
+            firebaseUser.uid,
+            firebaseUser.email,
+            firebaseUser.displayName,
+            firebaseUser.photoURL
+          );
+          if (!profile && ensured) {
+            profile = ensured;
+          }
         }
 
         if (!profile) {
@@ -156,28 +210,29 @@ export default function App() {
       setSelectedRideId(id);
     }
 
-    // PWA beforeinstallprompt handler
-    const handleBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-      setShowInstallBanner(true);
-    };
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    // Register service worker in production after window.load
+    registerServiceWorker((controller) => {
+      setSwUpdate(controller);
+      setSwUpdateDismissed(false);
+    });
 
     return () => {
       cancelled = true;
       unsubscribeAuth();
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
     };
   }, []);
 
-  // 2. Real-Time Rides Synchronization
+  // 2. Real-Time Rides Synchronization (Firestore for Firebase users, Express API for server-session users)
   useEffect(() => {
+    if (!authChecked || (!firebaseUserUid && !currentUser?.id)) {
+      setRides([]);
+      return;
+    }
     const unsubscribeRides = api.listenToRides((allRides) => {
       setRides(allRides);
     });
     return () => unsubscribeRides();
-  }, []);
+  }, [authChecked, firebaseUserUid, currentUser?.id]);
 
   // 3. Real-Time Profile Updates
   useEffect(() => {
@@ -188,7 +243,7 @@ export default function App() {
       }
     });
     return () => unsubscribeProfile();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, firebaseUserUid]);
 
   // 4. Real-Time Notifications & Pending Request Alerts
   useEffect(() => {
@@ -273,7 +328,7 @@ export default function App() {
     };
 
     checkDriverPending();
-    const interval = setInterval(checkDriverPending, 8000);
+    const interval = setInterval(checkDriverPending, 60000);
 
     return () => {
       unsubscribeNotifs();
@@ -288,7 +343,9 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout();
+    setFirebaseUserUid(null);
     setCurrentUser(null);
+    setRides([]);
     setActiveTab('home');
   };
 
@@ -296,14 +353,71 @@ export default function App() {
     setRides((prev) => [newRide, ...prev.filter((r) => r.id !== newRide.id)]);
   };
 
-  const handleInstallPwa = async () => {
-    if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setShowInstallBanner(false);
+  // Android back button handling: close inner modal or return to Home tab instead of exiting app
+  const hasOpenOverlay = Boolean(
+    selectedRideId ||
+      manageRideId ||
+      chatConfig ||
+      ratingConfig ||
+      safetyModal.isOpen ||
+      acceptedPopupData ||
+      departureReminderRide
+  );
+  const isAtInnerState = hasOpenOverlay || activeTab !== 'home';
+
+  useEffect(() => {
+    if (!currentUser || !isAtInnerState) return;
+    try {
+      const currentState = window.history.state as { sawaariNav?: boolean } | null;
+      if (!currentState?.sawaariNav) {
+        window.history.pushState({ sawaariNav: true }, '');
+      }
+    } catch {
+      // ignore history errors
     }
-    setDeferredPrompt(null);
+  }, [currentUser, isAtInnerState, activeTab, selectedRideId, manageRideId, chatConfig, ratingConfig, safetyModal.isOpen]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const handlePopState = () => {
+      if (chatConfig) {
+        setChatConfig(null);
+      } else if (ratingConfig) {
+        setRatingConfig(null);
+      } else if (safetyModal.isOpen) {
+        setSafetyModal({ isOpen: false, tab: 'notifications' });
+      } else if (manageRideId) {
+        setManageRideId(null);
+      } else if (selectedRideId) {
+        setSelectedRideId(null);
+      } else if (acceptedPopupData) {
+        setAcceptedPopupData(null);
+      } else if (departureReminderRide) {
+        setDepartureReminderRide(null);
+      } else if (activeTab !== 'home') {
+        setActiveTab('home');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [
+    currentUser,
+    activeTab,
+    selectedRideId,
+    manageRideId,
+    chatConfig,
+    ratingConfig,
+    safetyModal.isOpen,
+    acceptedPopupData,
+    departureReminderRide,
+  ]);
+
+  const pwaInstallProps = {
+    isInstalled: pwa.isInstalled,
+    canPrompt: pwa.canPrompt,
+    isIOSSafari: pwa.isIOSSafari,
+    isInAppBrowser: pwa.isInAppBrowser,
+    onInstall: pwa.promptInstall,
   };
 
   if (!authChecked) {
@@ -339,9 +453,38 @@ export default function App() {
     );
   }
 
+  if (quotaExceeded) {
+    return (
+      <div className="min-h-dvh bg-stone-100 dark:bg-slate-950">
+        <div className="mobile-shell bg-fun-theme items-center justify-center p-5">
+          <div className="bg-white/95 rounded-3xl p-6 max-w-sm w-full border border-amber-200 shadow-xl text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <h2 className="font-heading font-extrabold text-base text-stone-900">
+              Sawaari is very busy right now
+            </h2>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              We have temporarily reached today&apos;s campus traffic limit on our free server. Please try again in a little while.
+            </p>
+            <button
+              type="button"
+              onClick={() => setQuotaExceeded(false)}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-heading font-bold text-xs rounded-2xl flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Try again</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-dvh bg-stone-100 dark:bg-slate-950">
       <div className="mobile-shell bg-fun-theme text-stone-800 antialiased selection:bg-indigo-200 selection:text-indigo-950">
+        <OfflineBanner />
         {/* Top Header */}
         <Header
           currentUser={currentUser}
@@ -350,32 +493,11 @@ export default function App() {
           onOpenProfile={() => setActiveTab('profile')}
           isDark={isDark}
           onToggleTheme={handleToggleTheme}
+          pwaInstall={pwaInstallProps}
         />
 
         {/* Main Container */}
         <main className="flex-1 w-full px-3.5 pt-3 pb-24">
-        {/* PWA Install Banner */}
-        {showInstallBanner && (
-          <div className="mb-3.5 p-3 bg-gradient-to-r from-indigo-600 to-violet-600 text-white rounded-2xl shadow-md flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Download className="w-4 h-4 text-indigo-200 shrink-0" />
-              <div className="text-xs leading-tight">
-                <span className="font-bold">Install Sawaari App</span>
-                <span className="block text-[10px] text-indigo-100">
-                  Add to home screen for instant campus alerts
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleInstallPwa}
-              className="px-3 py-1 bg-white text-indigo-600 font-bold text-xs rounded-xl shadow-xs hover:bg-indigo-50 shrink-0"
-            >
-              Install
-            </button>
-          </div>
-        )}
-
         {/* Tab 1: Home Feed */}
         {activeTab === 'home' && (
           <HomeView
@@ -436,6 +558,7 @@ export default function App() {
               setCurrentUser(u);
             }}
             onLogout={handleLogout}
+            pwaInstall={pwaInstallProps}
           />
         )}
       </main>
@@ -446,6 +569,23 @@ export default function App() {
         onChangeTab={(t) => setActiveTab(t)}
         pendingRequestsCount={pendingRequestsCount}
       />
+
+      {/* PWA Install Banner (signed-in users only, hidden when installed or dismissed for 7d) */}
+      <PWAInstallBanner
+        visible={pwa.shouldShowBanner && !hasOpenOverlay}
+        onDismiss={pwa.dismissBanner}
+        {...pwaInstallProps}
+      />
+
+      {/* PWA Update Toast (never auto-reloads) */}
+      <PWAUpdateToast
+        visible={Boolean(swUpdate) && !swUpdateDismissed}
+        onUpdate={() => swUpdate?.applyUpdate()}
+        onDismiss={() => setSwUpdateDismissed(true)}
+      />
+
+      {/* PWA Installed Confirmation */}
+      <PWAInstalledToast visible={pwa.justInstalled} />
 
       {/* MODAL 1: Ride Details & Route Map Modal */}
       {selectedRideId && (
@@ -491,10 +631,12 @@ export default function App() {
             setRatingConfig({ rideId, toUserId, toUserName, toUserRole });
           }}
           onRideCompleted={async () => {
-            const all = await api.getRides();
-            setRides(all);
-            const me = await api.getUser(currentUser.id).catch(() => null);
-            if (me) setCurrentUser(me);
+            if (currentUser?.id) {
+              const all = await api.getRides().catch(() => rides);
+              setRides(all);
+              const me = await api.getUser(currentUser.id).catch(() => null);
+              if (me) setCurrentUser(me);
+            }
           }}
         />
       )}
@@ -520,10 +662,12 @@ export default function App() {
           toUserRole={ratingConfig.toUserRole}
           onClose={() => setRatingConfig(null)}
           onSuccess={async () => {
-            const me = await api.getUser(currentUser.id).catch(() => null);
-            if (me) setCurrentUser(me);
-            const allRides = await api.getRides();
-            setRides(allRides);
+            if (currentUser?.id) {
+              const me = await api.getUser(currentUser.id).catch(() => null);
+              if (me) setCurrentUser(me);
+              const allRides = await api.getRides().catch(() => rides);
+              setRides(allRides);
+            }
           }}
         />
       )}
@@ -583,6 +727,44 @@ export default function App() {
             setChatConfig({ rideId, partnerId, partnerName });
           }}
         />
+      )}
+      {/* Dev-only Firestore read/write budget counter (stripped in production builds) */}
+      {import.meta.env.DEV && (
+        <div className="fixed bottom-20 left-2 z-40 max-w-[260px]">
+          {showDevQuota ? (
+            <div className="bg-stone-900/95 text-stone-100 text-[10px] rounded-xl p-2.5 shadow-lg border border-stone-700 space-y-1">
+              <div className="flex items-center justify-between gap-2 font-bold">
+                <span>Dev Quota ({devQuota.totalReads}R / {devQuota.totalWrites}W)</span>
+                <button
+                  type="button"
+                  onClick={() => setShowDevQuota(false)}
+                  className="text-stone-400 hover:text-white cursor-pointer"
+                >
+                  Hide
+                </button>
+              </div>
+              <div className="text-stone-300">
+                Est. 200 DAU: ~{devQuota.totalReads * 200}R / ~{devQuota.totalWrites * 200}W
+              </div>
+              <div className="max-h-24 overflow-y-auto space-y-0.5 pt-1 border-t border-stone-700">
+                {(Object.entries(devQuota.byScreen) as [string, { reads: number; writes: number }][]).map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-2 font-mono">
+                    <span className="truncate">{k}</span>
+                    <span>{v.reads}R/{v.writes}W</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowDevQuota(true)}
+              className="bg-stone-900/80 text-stone-200 text-[10px] font-mono px-2 py-1 rounded-lg border border-stone-700 cursor-pointer"
+            >
+              Quota
+            </button>
+          )}
+        </div>
       )}
       </div>
     </div>

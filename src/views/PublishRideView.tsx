@@ -1,11 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { UserProfile, VehicleType, LocationPoint, Ride } from '../types';
 import { api, formatFriendlyErrorMessage } from '../api';
 import { canPublishFemaleOnly } from '../utils/rideEligibility';
 import { LocationInput } from '../components/LocationInput';
 import { VehicleSelector } from '../components/VehicleSelector';
 import { VehicleIcon } from '../components/VehicleIcon';
-import { InteractiveMap } from '../components/InteractiveMap';
+import { LazyInteractiveMap } from '../components/LazyInteractiveMap';
 import confetti from 'canvas-confetti';
 import {
   PlusCircle,
@@ -66,6 +66,7 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
   const [notes, setNotes] = useState<string>('');
 
   const [loading, setLoading] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [createdRide, setCreatedRide] = useState<Ride | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -122,7 +123,8 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
   };
 
   const handlePublishSubmit = async () => {
-    if (!fromPoint || !toPoint) return;
+    if (!fromPoint || !toPoint || submittingRef.current) return;
+    submittingRef.current = true;
     try {
       setLoading(true);
       setError(null);
@@ -163,6 +165,7 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
     } catch (err: any) {
       setError(formatFriendlyErrorMessage(err));
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -226,7 +229,7 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
                     </span>
                   </span>
                 </div>
-                <InteractiveMap
+                <LazyInteractiveMap
                   fromPoint={fromPoint}
                   toPoint={toPoint}
                   singlePoint={fromPoint && !toPoint ? fromPoint : !fromPoint && toPoint ? toPoint : null}
@@ -446,7 +449,7 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
           </h3>
 
           {/* Full interactive route map */}
-          <InteractiveMap
+          <LazyInteractiveMap
             fromPoint={fromPoint}
             toPoint={toPoint}
             className="h-44 w-full rounded-2xl"

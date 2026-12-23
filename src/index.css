@@ -85,8 +85,19 @@
 /* Mobile-preview utilities */
 html, body {
   -webkit-tap-highlight-color: transparent;
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
   overflow-x: clip;
+}
+
+button, a, [role="button"] {
+  touch-action: manipulation;
+}
+
+@media (display-mode: standalone) {
+  html:not(.dark),
+  html:not(.dark) body {
+    background-color: #FFE1D6;
+  }
 }
 
 .mobile-shell {

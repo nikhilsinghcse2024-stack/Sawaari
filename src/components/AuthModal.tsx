@@ -309,9 +309,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose }) => {
         name: name.trim(),
         role,
         phone: phone.trim(),
-        phoneVerified: true,
-        emailVerified: true,
-        idVerified: true,
+        phoneVerified: false,
+        emailVerified: Boolean(googleIdToken),
+        idVerified: false,
         govIdUploaded: false,
         gender,
         branch: role === 'student' ? branch || 'Computer Science & Engineering' : '',
@@ -360,7 +360,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose }) => {
         return;
       }
       setOtpSent(true);
-      setResendCooldown(20);
+      setResendCooldown(res.cooldownSeconds || 60);
       setInfoMessage(res.message);
       if (res.smtpNotice) setOtpPreviewNotice(res.smtpNotice);
       if (res.devFallbackCode) setOtpDevCode(res.devFallbackCode);

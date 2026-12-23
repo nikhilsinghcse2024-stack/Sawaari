@@ -2,6 +2,15 @@ import React from 'react';
 import { UserProfile } from '../types';
 import { Bell, Moon, Sun } from 'lucide-react';
 import { SawaariLogo } from './SawaariLogo';
+import { PWAInstallButton } from './PWAInstallUI';
+
+interface PWAInstallProp {
+  isInstalled: boolean;
+  canPrompt: boolean;
+  isIOSSafari: boolean;
+  isInAppBrowser: boolean;
+  onInstall: () => Promise<'accepted' | 'dismissed' | 'unavailable'>;
+}
 
 interface HeaderProps {
   currentUser: UserProfile | null;
@@ -10,6 +19,7 @@ interface HeaderProps {
   onOpenProfile?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
+  pwaInstall?: PWAInstallProp;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -19,6 +29,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenProfile,
   isDark,
   onToggleTheme,
+  pwaInstall,
 }) => {
   return (
     <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-stone-200/80 pt-safe pb-2 px-3.5 shadow-xs transition-all">
@@ -40,8 +51,8 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Tools: Dark Theme Toggle & Notification Bell */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right Tools: Dark Theme Toggle, Install App & Notification Bell */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onToggleTheme}
@@ -55,6 +66,8 @@ export const Header: React.FC<HeaderProps> = ({
           >
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
+
+          {pwaInstall && <PWAInstallButton variant="header" {...pwaInstall} />}
 
           <button
             type="button"

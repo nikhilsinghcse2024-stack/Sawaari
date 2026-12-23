@@ -1,31 +1,38 @@
-# Sawaari Security Specification & Audit
+# Sawaari Firestore Security Specification (Phase 0)
 
 ## 1. Data Invariants
+1. **Default Deny**: Every document path not explicitly matched is denied (`read, write: if false`).
+2. **Verified Campus Identity**: Every authenticated read/write (except the single `/test/connection` health doc) requires `request.auth != null`, `request.auth.token.email_verified == true`, and an allowed Sharda University domain (`@agra.sharda.ac.in`, `@ug.sharda.ac.in`, `@sharda.ac.in`, `*.sharda.ac.in`) or the bootstrapped admin email (`mr.nikhil0988@gmail.com`).
+3. **PII Isolation (Split Collection)**:
+   - `users/{userId}` stores private PII (`email`, `phone`, `upiId`, `govIdUploaded`). Only the owner (`request.auth.uid == userId`) or admin can `get`. `list` is **always denied**.
+   - `publicProfiles/{userId}` stores non-PII (`id`, `name`, `photoURL`, `role`, `gender`, `branch`, `year`, `department`, `vehicleType`, `rating`, `ratingCount`, `completedRidesCount`, `updatedAt`). Verified campus users may `get` single docs only; `list` is **always denied**.
+4. **Privilege Escalation Prevention**: Users can never set or modify `isAdmin`, `role` (after creation), `rating`, `ratingCount`, `completedRidesCount`, `emailVerified`, `phoneVerified`, or `idVerified`.
+5. **Female-Only Safety Invariant**:
+   - Only female drivers (`gender == 'female'`) can create a ride with `femaleOnly == true`.
+   - Male passengers (`gender == 'male'`) cannot create a booking for a `femaleOnly` ride OR any ride driven by a female driver.
+6. **Atomic Seat Integrity**: Seat counts satisfy `0 <= seatsRemaining <= totalSeats` and `totalSeats <= 1` for bike/activa, `totalSeats <= 4` for car. Client updates run inside `runTransaction` so two riders cannot claim the last seat.
+7. **Rating Integrity**: Ratings can only be created when the ride has `status == 'completed'`, `fromUserId == request.auth.uid`, `fromUserId != toUserId`, deterministic ID `${rideId}_${fromUserId}_${toUserId}` (enforcing one rating per ride per pair), and `createdAt == request.time` (no future-dated ratings).
+8. **Secure List Queries**: Every `allow list` validates `resource.data` directly (no blanket `allow list: if isSignedIn()`).
+9. **Terminal State Locking**: Completed/cancelled rides and declined/cancelled bookings cannot be mutated by non-admins.
+10. **Path & Size Hardening**: Document IDs match `^[a-zA-Z0-9_\-]+$` and are `<= 128` chars. All string fields enforce explicit `.size()` bounds.
 
-1. **Campus Authentication Invariant:** All Firestore reads and writes strictly require authentication with an official Sharda University email ending in `@agra.sharda.ac.in`. Non-college accounts or unverified sessions are rejected.
-2. **Immutable Real Name Invariant:** A user's verified name (`name`) in `users/{userId}` cannot be changed by the user on profile updates (`incoming().name == existing().name`).
-3. **Owner Profile Integrity Invariant:** A user can only write to `users/{userId}` if `request.auth.uid == userId`.
-4. **Driver Booking Authority Invariant:** Only the ride's driver (`driverId == request.auth.uid`) can change a booking's status to `accepted` or `declined`.
-5. **Passenger Booking Integrity Invariant:** Only the passenger (`passengerId == request.auth.uid`) can create a booking request (with status `pending`), and seats requested must be >= 1.
-6. **Ride Driver Authority Invariant:** Only the driver who created the ride (`driverId == request.auth.uid`) can update or cancel their ride.
-7. **Contact Information Privacy Invariant:** Phone numbers are only readable by users with a confirmed booking relationship on that ride (the driver and the passenger of the accepted booking).
-8. **Rating Authenticity Invariant:** A rating can only be created by an authenticated user who was a confirmed participant of the ride (`fromUserId == request.auth.uid`).
-9. **Private Messaging Boundary Invariant:** A chat message can only be read by its sender or recipient (`senderId == request.auth.uid || receiverId == request.auth.uid`).
-10. **Notification Privacy Invariant:** Notifications can only be read or modified by the user they are addressed to (`userId == request.auth.uid`).
+## 2. The "Dirty Dozen" Adversarial Payloads (Must All Fail with PERMISSION_DENIED)
+1. **Unauthenticated List Users**: Signed-out `list` on `/users`.
+2. **Campus User List Users (Scraping)**: Verified student `list` on `/users`.
+3. **Cross-User PII Read**: Student A calls `get` on `/users/{studentB}` to steal phone/email/UPI.
+4. **Unverified Email Spoof**: User with `email: "mr.nikhil0988@gmail.com"` and `email_verified: false` calls `get` on `/rides/{rideId}`.
+5. **Wrong Domain User**: User with `email: "hacker@gmail.com"` and `email_verified: true` calls `list` on `/rides`.
+6. **Self-Admin Shadow Update**: Student updates `/users/{self}` with `{ isAdmin: true }`.
+7. **Self-Rating Tamper**: Student updates `/users/{self}` or `/publicProfiles/{self}` with `{ rating: 5, ratingCount: 999 }`.
+8. **Male Rider Booking Female-Only Ride**: Male passenger creates `/bookings/{id}` for a ride where `femaleOnly: true` (or `driver.gender == 'female'`).
+9. **Oversized Vehicle / Seat Spoof**: Driver creates a bike ride with `totalSeats: 4` or `seatsRemaining: 10`.
+10. **Future-Dated / Duplicate Rating**: User creates `/ratings/{wrongId}` on an `upcoming` ride or with `createdAt` in the future.
+11. **Non-Participant Chat Read**: Outsider calls `list` on `/messages` filtered only by `rideId`.
+12. **Resource Poisoning / Shadow Field**: User creates `/reports/{id}` with a 5,000-char description or an extra unknown field `isResolved: true`.
 
----
-
-## 2. The "Dirty Dozen" Threat Payloads
-
-1. **Payload 1 (Domain Bypass):** Sign-in with `hacker@gmail.com` attempts to read `rides` or `users`. Expected: `PERMISSION_DENIED`.
-2. **Payload 2 (Name Modification Attack):** User `uid_123` attempts to update `users/uid_123` changing `name` from "Nikhil Singh" to "Fake Student". Expected: `PERMISSION_DENIED`.
-3. **Payload 3 (Profile Usurpation Attack):** User `uid_123` attempts to create or overwrite `users/uid_456`. Expected: `PERMISSION_DENIED`.
-4. **Payload 4 (Booking Self-Acceptance Attack):** Passenger `uid_pass` creates a booking request on `ride_1` with `status: "accepted"`. Expected: `PERMISSION_DENIED`.
-5. **Payload 5 (Unrelated User Booking Decision):** User `uid_stranger` attempts to change `bookings/b_1` status to `accepted`. Expected: `PERMISSION_DENIED`.
-6. **Payload 6 (Ride Hijacking Attack):** User `uid_stranger` attempts to modify or delete `rides/r_1` owned by `driver_1`. Expected: `PERMISSION_DENIED`.
-7. **Payload 7 (Negative Seat Allocation Attack):** User creates a ride with `seatsRemaining: -5` or books `seatsRequested: 0`. Expected: `PERMISSION_DENIED`.
-8. **Payload 8 (Eavesdropping Chat Attack):** User `uid_stranger` attempts to query or read `messages` where neither sender nor receiver is `uid_stranger`. Expected: `PERMISSION_DENIED`.
-9. **Payload 9 (Notification Snooping Attack):** User `uid_123` attempts to read `notifications` belonging to `uid_456`. Expected: `PERMISSION_DENIED`.
-10. **Payload 10 (Rating Identity Spoof Attack):** User `uid_123` submits a rating with `fromUserId: "uid_456"`. Expected: `PERMISSION_DENIED`.
-11. **Payload 11 (Oversized Payload / Resource Exhaustion Attack):** Attacker sends a 500KB text payload to `messages`. Expected: `PERMISSION_DENIED`.
-12. **Payload 12 (Ghost Field Injection Attack):** Attacker submits a user profile update injecting `isAdmin: true` or `verifiedRole: superuser`. Expected: `PERMISSION_DENIED`.
+## 3. Running Rules Tests Locally
+```bash
+npm install --save-dev @firebase/rules-unit-testing vitest
+# Requires Java 11+ installed locally
+npx firebase emulators:exec --only firestore "npx vitest run firestore.rules.test.ts"
+```

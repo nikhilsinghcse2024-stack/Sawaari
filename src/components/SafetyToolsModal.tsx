@@ -66,18 +66,43 @@ export const SafetyToolsModal: React.FC<SafetyToolsModalProps> = ({
     }
   };
 
-  // Load Blocks & Interacted Users
+  // Load Blocks & Interacted Users (privacy-safe: uses own rides/bookings instead of scraping all users)
   const loadBlocksAndInteractions = async () => {
     try {
-      const [blocks, allUsers, reports] = await Promise.all([
-        api.getBlockedUsers(currentUser.id),
-        api.getUsers(),
-        api.getMyReports(currentUser.id),
+      const [blocks, myRides, reports] = await Promise.all([
+        api.getBlockedUsers(currentUser.id).catch(() => []),
+        api.getMyRides(currentUser.id).catch(() => null),
+        api.getMyReports(currentUser.id).catch(() => []),
       ]);
       setBlockedList(blocks);
-      // Filter out test accounts if any remain
+      const interacted = new Map<string, UserProfile>();
+      if (myRides) {
+        for (const p of [...myRides.passenger.upcoming, ...myRides.passenger.past]) {
+          if (p.ride?.driver && p.ride.driverId !== currentUser.id) {
+            interacted.set(p.ride.driverId, p.ride.driver);
+          }
+        }
+        for (const r of [...myRides.driver.upcoming, ...myRides.driver.past]) {
+          const bks = await api.getRideBookings(r.id, currentUser.id).catch(() => null);
+          if (bks) {
+            for (const bk of [...bks.pendingRequests, ...bks.confirmedPassengers]) {
+              if (bk.passenger && bk.passengerId !== currentUser.id) {
+                interacted.set(bk.passengerId, bk.passenger);
+              }
+            }
+          }
+        }
+      }
+      if (interacted.size === 0) {
+        const fallbackUsers = await api.getUsers().catch(() => []);
+        for (const u of fallbackUsers) {
+          if (u.id !== currentUser.id) interacted.set(u.id, u);
+        }
+      }
       const TEST_ACCOUNT_IDS = new Set(['usr_ananya', 'usr_rohan', 'usr_prof_vikram', 'usr_sneha']);
-      setAllInteractedUsers(allUsers.filter((u) => u.id !== currentUser.id && !TEST_ACCOUNT_IDS.has(u.id)));
+      setAllInteractedUsers(
+        Array.from(interacted.values()).filter((u) => !TEST_ACCOUNT_IDS.has(u.id))
+      );
       setMyPastReports(reports);
     } catch (err) {
       console.error(err);

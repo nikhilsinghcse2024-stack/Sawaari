@@ -6,7 +6,7 @@ import {
   findNearestAgraLocation
 } from '../data/campusLocations';
 import { LocationPoint } from '../types';
-import { InteractiveMap } from './InteractiveMap';
+import { LazyInteractiveMap } from './LazyInteractiveMap';
 import {
   MapPin,
   Search,
@@ -380,7 +380,7 @@ export const LocationInput: React.FC<LocationInputProps> = ({
 
             {/* Map Canvas with All Agra Pins */}
             <div className="w-full flex-1 min-h-0 relative flex flex-col overflow-hidden">
-              <InteractiveMap
+              <LazyInteractiveMap
                 singlePoint={value}
                 fromPoint={isGreen ? value : null}
                 toPoint={!isGreen ? value : null}
