@@ -5,7 +5,15 @@ import { LocationInput } from '../components/LocationInput';
 import { LazyInteractiveMap } from '../components/LazyInteractiveMap';
 import { RideCard } from '../components/RideCard';
 import { VehicleIcon } from '../components/VehicleIcon';
-import { CAMPUS_LOCATIONS, calculateDistanceKm } from '../data/campusLocations';
+import { getSavedPickupPoints, calculateDistanceKm } from '../data/campusLocations';
+import {
+  getBoundingBox,
+  haversineKm,
+  haversineMeters,
+  isValidLatLng,
+  normalizeLocationPoint,
+} from '../services/freeGeoService';
+import { isInsideServiceArea } from '../config/serviceArea';
 import {
   Search,
   Filter,
@@ -39,7 +47,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
   // Search parameters
   const [fromPoint, setFromPoint] = useState<LocationPoint | null>(null);
   const [toPoint, setToPoint] = useState<LocationPoint | null>(null);
+  const [radiusKm, setRadiusKm] = useState<number>(2);
   const [date, setDate] = useState<string>('');
+  const savedPickupPoints = getSavedPickupPoints();
 
   // Filters
   const [vehicleType, setVehicleType] = useState<string>('all');
@@ -57,16 +67,45 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+  const [mapPinMode, setMapPinMode] = useState<'pickup' | 'dropoff'>('pickup');
 
-  const applyClientFilters = (list: Ride[]) => {
-    let out = list.filter((r) => r.status !== 'completed' && r.status !== 'cancelled');
-    if (fromPoint) {
-      const qStr = fromPoint.name.toLowerCase().trim();
-      out = out.filter((r) => (r.fromLocation?.name || '').toLowerCase().includes(qStr));
+  const normalizeAndFilterToServiceArea = (list: Ride[]): Ride[] =>
+    list
+      .map((r) => ({
+        ...r,
+        fromLocation: normalizeLocationPoint(r.fromLocation),
+        toLocation: normalizeLocationPoint(r.toLocation),
+      }))
+      .filter(
+        (r) =>
+          isInsideServiceArea(r.fromLocation.lat, r.fromLocation.lng) &&
+          isInsideServiceArea(r.toLocation.lat, r.toLocation.lng)
+      );
+
+  const applyClientFilters = (list: Ride[], overrideRadiusKm?: number) => {
+    const activeRadius = overrideRadiusKm ?? radiusKm;
+    let out = normalizeAndFilterToServiceArea(list).filter(
+      (r) => r.status !== 'completed' && r.status !== 'cancelled'
+    );
+    if (fromPoint && isValidLatLng(fromPoint.lat, fromPoint.lng)) {
+      const bbox = getBoundingBox(fromPoint.lat, fromPoint.lng, activeRadius);
+      out = out.filter((r) => {
+        const lat = r.fromLocation?.lat;
+        const lng = r.fromLocation?.lng;
+        if (!isValidLatLng(lat, lng)) return false;
+        if (lat < bbox.minLat || lat > bbox.maxLat || lng < bbox.minLng || lng > bbox.maxLng) return false;
+        return haversineKm(fromPoint.lat, fromPoint.lng, lat, lng) <= activeRadius;
+      });
     }
-    if (toPoint) {
-      const qStr = toPoint.name.toLowerCase().trim();
-      out = out.filter((r) => (r.toLocation?.name || '').toLowerCase().includes(qStr));
+    if (toPoint && isValidLatLng(toPoint.lat, toPoint.lng)) {
+      const bbox = getBoundingBox(toPoint.lat, toPoint.lng, activeRadius);
+      out = out.filter((r) => {
+        const lat = r.toLocation?.lat;
+        const lng = r.toLocation?.lng;
+        if (!isValidLatLng(lat, lng)) return false;
+        if (lat < bbox.minLat || lat > bbox.maxLat || lng < bbox.minLng || lng > bbox.maxLng) return false;
+        return haversineKm(toPoint.lat, toPoint.lng, lat, lng) <= activeRadius;
+      });
     }
     if (date) {
       out = out.filter((r) => {
@@ -92,32 +131,47 @@ export const SearchView: React.FC<SearchViewProps> = ({
         return true;
       });
     }
+    if (fromPoint && isValidLatLng(fromPoint.lat, fromPoint.lng)) {
+      out.sort(
+        (a, b) =>
+          haversineMeters(fromPoint.lat, fromPoint.lng, a.fromLocation.lat, a.fromLocation.lng) -
+          haversineMeters(fromPoint.lat, fromPoint.lng, b.fromLocation.lat, b.fromLocation.lng)
+      );
+    }
     return out;
   };
 
-  const fetchRides = async () => {
+  const fetchRides = async (overrideRadiusKm?: number) => {
+    const activeRadius = overrideRadiusKm ?? radiusKm;
     try {
       setLoading(true);
       setSearchError(null);
       const hasFilters = Boolean(fromPoint || toPoint || date || vehicleType !== 'all' || femaleOnly || timeWindow !== 'all');
       if (!hasFilters) {
         const page = await api.getRidesPage(20, null);
-        setRides(applyClientFilters(page.rides));
+        setRides(applyClientFilters(page.rides, activeRadius));
         setPageCursor(page.lastCursor);
         setHasMore(page.hasMore);
       } else {
         const results = await api.getRides({
           from: fromPoint ? fromPoint.name : undefined,
           to: toPoint ? toPoint.name : undefined,
+          fromLat: fromPoint?.lat,
+          fromLng: fromPoint?.lng,
+          toLat: toPoint?.lat,
+          toLng: toPoint?.lng,
+          radiusKm: activeRadius,
           date: date || undefined,
           vehicleType: vehicleType !== 'all' ? vehicleType : undefined,
           femaleOnly: femaleOnly || undefined,
           maxPrice: maxPrice || undefined,
           timeWindow: timeWindow !== 'all' ? timeWindow : undefined,
           currentUserId: currentUser.id,
-          limitCount: 20,
+          limitCount: 40,
         });
-        const activeRides = results.filter((r) => r.status !== 'completed' && r.status !== 'cancelled');
+        const activeRides = normalizeAndFilterToServiceArea(results).filter(
+          (r) => r.status !== 'completed' && r.status !== 'cancelled'
+        );
         setRides(activeRides);
         setPageCursor(null);
         setHasMore(false);
@@ -152,7 +206,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   useEffect(() => {
     fetchRides();
-  }, [vehicleType, femaleOnly, timeWindow, maxPrice]);
+  }, [vehicleType, femaleOnly, timeWindow, maxPrice, radiusKm]);
 
   useEffect(() => {
     if (prefillLocations) {
@@ -160,38 +214,48 @@ export const SearchView: React.FC<SearchViewProps> = ({
       let matchedTo: LocationPoint | null = null;
 
       if (prefillLocations.from) {
-        matchedFrom = CAMPUS_LOCATIONS.find(l =>
+        matchedFrom = savedPickupPoints.find(l =>
           l.name.toLowerCase().includes(prefillLocations.from!.toLowerCase())
         ) || {
           name: prefillLocations.from,
           landmark: 'Agra',
+          address: prefillLocations.from,
           lat: 27.2000,
           lng: 78.0000,
           category: 'junction',
+          type: 'custom',
         };
         setFromPoint(matchedFrom);
       }
 
       if (prefillLocations.to) {
-        matchedTo = CAMPUS_LOCATIONS.find(l =>
+        matchedTo = savedPickupPoints.find(l =>
           l.name.toLowerCase().includes(prefillLocations.to!.toLowerCase())
         ) || {
           name: prefillLocations.to,
           landmark: 'Sharda University Main Gate',
+          address: prefillLocations.to,
           lat: 27.2492,
           lng: 77.8375,
           category: 'campus',
+          type: 'pickupPoint',
         };
         setToPoint(matchedTo);
       }
 
-      // Automatically search for these prefilled locations
+      // Automatically search for these prefilled locations using radius matching
       api.getRides({
         from: matchedFrom?.name,
         to: matchedTo?.name,
+        fromLat: matchedFrom?.lat,
+        fromLng: matchedFrom?.lng,
+        toLat: matchedTo?.lat,
+        toLng: matchedTo?.lng,
+        radiusKm,
         currentUserId: currentUser.id,
+        limitCount: 40,
       }).then(results => {
-        setRides(results);
+        setRides(normalizeAndFilterToServiceArea(results).filter((r) => r.status !== 'completed' && r.status !== 'cancelled'));
         setHasSearched(true);
       }).catch(err => {
         console.error('Failed to prefill ride search:', err);
@@ -244,19 +308,44 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <form onSubmit={handleSearchSubmit} className="space-y-3">
           <LocationInput
             label="Pickup Location"
-            placeholder="Type Sharda hostel, main gate, or city point..."
+            placeholder="Search colony, gate, or landmark in Agra..."
             value={fromPoint}
             onChange={(pt) => setFromPoint(pt)}
             accentColor="emerald"
+            allowMeetingNote={false}
           />
 
           <LocationInput
             label="Destination"
-            placeholder="Type railway station, ISBT, or campus point..."
+            placeholder="Search destination, station, or street in Agra..."
             value={toPoint}
             onChange={(pt) => setToPoint(pt)}
             accentColor="indigo"
+            allowMeetingNote={false}
           />
+
+          {/* Search Radius Selector (matches rides within X km) */}
+          <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+            <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider shrink-0">
+              Match radius:
+            </span>
+            <div className="flex items-center gap-1 flex-wrap">
+              {[1, 2, 5, 10, 20].map((km) => (
+                <button
+                  key={km}
+                  type="button"
+                  onClick={() => setRadiusKm(km)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-all cursor-pointer border ${
+                    radiusKm === km
+                      ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  {km} km
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* Quick campus shortcuts */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 text-[11px]">
@@ -264,40 +353,40 @@ export const SearchView: React.FC<SearchViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                const campus = CAMPUS_LOCATIONS.find(l => l.name.includes('Sharda University Agra - Main')) || CAMPUS_LOCATIONS[0];
+                const campus = savedPickupPoints.find(l => l.name.includes('Sharda University Agra - Main')) || savedPickupPoints[0];
                 setToPoint(campus);
               }}
-              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl whitespace-nowrap transition-colors shrink-0"
+              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
               🎓 To Sharda Campus
             </button>
             <button
               type="button"
               onClick={() => {
-                const campus = CAMPUS_LOCATIONS.find(l => l.name.includes('Sharda University Agra - Main')) || CAMPUS_LOCATIONS[0];
+                const campus = savedPickupPoints.find(l => l.name.includes('Sharda University Agra - Main')) || savedPickupPoints[0];
                 setFromPoint(campus);
               }}
-              className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl whitespace-nowrap transition-colors shrink-0"
+              className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
               🏫 From Sharda Campus
             </button>
             <button
               type="button"
               onClick={() => {
-                const isbt = CAMPUS_LOCATIONS.find(l => l.name.includes('ISBT')) || null;
+                const isbt = savedPickupPoints.find(l => l.name.includes('ISBT')) || null;
                 if (isbt) setToPoint(isbt);
               }}
-              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium rounded-xl whitespace-nowrap transition-colors shrink-0"
+              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium rounded-xl whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
               🚌 ISBT Terminal
             </button>
             <button
               type="button"
               onClick={() => {
-                const cantt = CAMPUS_LOCATIONS.find(l => l.name.includes('Cantt')) || null;
+                const cantt = savedPickupPoints.find(l => l.name.includes('Cantt')) || null;
                 if (cantt) setToPoint(cantt);
               }}
-              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium rounded-xl whitespace-nowrap transition-colors shrink-0"
+              className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium rounded-xl whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
               🚆 Agra Cantt
             </button>
@@ -308,9 +397,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   setFromPoint(null);
                   setToPoint(null);
                   setDate('');
-                  fetchRides();
+                  setRadiusKm(2);
+                  fetchRides(2);
                 }}
-                className="px-2 py-1 text-stone-500 hover:text-stone-800 font-semibold underline whitespace-nowrap shrink-0"
+                className="px-2 py-1 text-stone-500 hover:text-stone-800 font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Reset
               </button>
@@ -516,7 +606,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   <span>Interactive Agra City Pinpoints</span>
                 </h3>
                 <p className="text-[11px] text-stone-500">
-                  Tap any pin or anywhere in Agra to inspect landmarks and set your pickup or dropoff.
+                  Choose whether tapping a pin sets Pickup or Dropoff. Use &quot;Pick on Map&quot; above to drop a custom pin.
                 </p>
               </div>
 
@@ -527,11 +617,39 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     setFromPoint(null);
                     setToPoint(null);
                   }}
-                  className="text-xs font-bold text-stone-500 hover:text-red-600 underline"
+                  className="text-xs font-bold text-stone-500 hover:text-red-600 underline shrink-0"
                 >
                   Clear Route
                 </button>
               )}
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-stone-50 p-1 rounded-xl border border-stone-200">
+              <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider px-2 shrink-0">
+                Pin sets:
+              </span>
+              <button
+                type="button"
+                onClick={() => setMapPinMode('pickup')}
+                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  mapPinMode === 'pickup'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-stone-600 hover:bg-white'
+                }`}
+              >
+                Pickup (A)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapPinMode('dropoff')}
+                className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  mapPinMode === 'dropoff'
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-stone-600 hover:bg-white'
+                }`}
+              >
+                Dropoff (B)
+              </button>
             </div>
 
             <LazyInteractiveMap
@@ -541,7 +659,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
               className="h-80 w-full rounded-2xl"
               showAllAgraPins={true}
               showSearchAndFilters={true}
-              allowCustomPinDrop={true}
+              allowCustomPinDrop={false}
+              activePinMode={mapPinMode}
               onSelectPickup={(pt) => setFromPoint(pt)}
               onSelectDropoff={(pt) => setToPoint(pt)}
             />
@@ -609,37 +728,65 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <p className="text-xs text-stone-500 font-medium">Querying verified campus rides...</p>
             </div>
           ) : rides.length === 0 ? (
-            /* Genuine empty state: "no rides found, be the first to publish" */
+            /* Empty state with radius-widening suggestion */
             <div className="bg-white rounded-3xl p-8 border border-stone-200 text-center space-y-3 shadow-xs">
               <div className="w-14 h-14 rounded-full bg-indigo-50 text-indigo-500 flex items-center justify-center mx-auto text-2xl">
                 🔍
               </div>
               <h3 className="font-heading font-bold text-base text-stone-900">
-                No rides found
+                No rides found within {radiusKm} km
               </h3>
               <p className="text-xs text-stone-600 max-w-xs mx-auto leading-relaxed">
-                No upcoming rides currently match your filters. Be the first to publish a ride along this route and share fuel costs with fellow Sharda students!
+                {(fromPoint || toPoint) && radiusKm < 20
+                  ? `No upcoming rides matched within ${radiusKm} km of your selected location. Try widening the search radius or publish a ride yourself.`
+                  : 'No upcoming rides currently match your filters. Be the first to publish a ride along this route!'}
               </p>
-              <button
-                type="button"
-                onClick={onNavigatePublish}
-                className="py-3 px-5 bg-indigo-600 hover:bg-indigo-700 text-white font-heading font-bold text-xs rounded-xl shadow-md transition-colors inline-flex items-center gap-1.5"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Be the first to publish this ride</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {(fromPoint || toPoint) && radiusKm < 20 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextRadius = radiusKm < 5 ? 5 : radiusKm < 10 ? 10 : 20;
+                      setRadiusKm(nextRadius);
+                    }}
+                    className="py-2.5 px-4 bg-teal-600 hover:bg-teal-700 text-white font-heading font-bold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
+                  >
+                    Widen radius to {radiusKm < 5 ? 5 : radiusKm < 10 ? 10 : 20} km
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onNavigatePublish}
+                  className="py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-heading font-bold text-xs rounded-xl shadow-md transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Publish this ride</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
-              {rides.map((ride) => (
-                <RideCard
-                  key={ride.id}
-                  ride={ride}
-                  onClick={() => onSelectRide(ride)}
-                  isOwner={ride.driverId === currentUser.id}
-                  viewerGender={currentUser.gender}
-                />
-              ))}
+              {rides.map((ride) => {
+                const pickupDistanceMeters =
+                  fromPoint && isValidLatLng(fromPoint.lat, fromPoint.lng) && isValidLatLng(ride.fromLocation?.lat, ride.fromLocation?.lng)
+                    ? haversineMeters(
+                        fromPoint.lat,
+                        fromPoint.lng,
+                        ride.fromLocation.lat,
+                        ride.fromLocation.lng
+                      )
+                    : undefined;
+                return (
+                  <RideCard
+                    key={ride.id}
+                    ride={ride}
+                    onClick={() => onSelectRide(ride)}
+                    isOwner={ride.driverId === currentUser.id}
+                    viewerGender={currentUser.gender}
+                    pickupDistanceMeters={pickupDistanceMeters}
+                  />
+                );
+              })}
               {hasMore && (
                 <button
                   type="button"

@@ -62,7 +62,15 @@ export const VehicleSelector: React.FC<VehicleSelectorProps> = ({ selected, onCh
             }`}
           >
             <div className={`p-2 rounded-2xl bg-gradient-to-br ${opt.bgGrad} border border-white shadow-xs shrink-0 flex items-center justify-center`}>
-              <VehicleIcon type={opt.type} className="w-11 h-9 object-contain" />
+              {opt.type === 'activa' ? (
+                <img
+                  src="/assets/aistudio/Scooter-Photoroom_aeb041bb.png"
+                  alt="Activa"
+                  className="w-11 h-9 object-contain"
+                />
+              ) : (
+                <VehicleIcon type={opt.type} className="w-11 h-9 object-contain" />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">

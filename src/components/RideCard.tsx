@@ -3,15 +3,17 @@ import { Gender, Ride } from '../types';
 import { ShieldCheck, Star, Users, Clock, Calendar, ArrowRight, ShieldAlert, Sparkles, Lock } from 'lucide-react';
 import { VehicleIcon } from './VehicleIcon';
 import { normalizeGender } from '../utils/rideEligibility';
+import { formatDistance } from '../services/freeGeoService';
 
 interface RideCardProps {
   ride: Ride;
   onClick: () => void;
   isOwner?: boolean;
   viewerGender?: Gender;
+  pickupDistanceMeters?: number;
 }
 
-export const RideCard: React.FC<RideCardProps> = ({ ride, onClick, isOwner = false, viewerGender }) => {
+export const RideCard: React.FC<RideCardProps> = ({ ride, onClick, isOwner = false, viewerGender, pickupDistanceMeters }) => {
   const departureDate = new Date(ride.departureTime);
   const formattedDate = departureDate.toLocaleDateString('en-IN', {
     weekday: 'short',
@@ -117,22 +119,34 @@ export const RideCard: React.FC<RideCardProps> = ({ ride, onClick, isOwner = fal
         {/* From Point */}
         <div className="relative">
           <div className="absolute -left-6 top-1 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-4 ring-emerald-100 shadow-2xs" />
-          <div className="text-xs font-bold text-stone-900 truncate">
-            {ride.fromLocation.name}
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-bold text-stone-900 truncate">
+              {ride.fromLocation?.name || 'Pickup Spot'}
+            </div>
+            {pickupDistanceMeters !== undefined && Number.isFinite(pickupDistanceMeters) && (
+              <span className="text-[9px] font-extrabold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0 tabular-nums">
+                {formatDistance(pickupDistanceMeters)} from your pickup
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-stone-500 truncate">
-            {ride.fromLocation.landmark}
+            {ride.fromLocation?.address || ride.fromLocation?.landmark || 'Selected location'}
           </div>
+          {ride.fromLocation?.note && (
+            <div className="text-[10px] text-indigo-700 font-medium truncate mt-0.5">
+              “{ride.fromLocation.note}”
+            </div>
+          )}
         </div>
 
         {/* To Point */}
         <div className="relative">
           <div className="absolute -left-6 top-1 w-3.5 h-3.5 rounded-full bg-indigo-600 ring-4 ring-indigo-100 shadow-2xs" />
           <div className="text-xs font-bold text-stone-900 truncate">
-            {ride.toLocation.name}
+            {ride.toLocation?.name || 'Dropoff Spot'}
           </div>
           <div className="text-[11px] text-stone-500 truncate">
-            {ride.toLocation.landmark}
+            {ride.toLocation?.address || ride.toLocation?.landmark || 'Selected location'}
           </div>
         </div>
       </div>

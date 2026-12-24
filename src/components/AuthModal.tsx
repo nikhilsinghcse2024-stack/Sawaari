@@ -426,8 +426,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose }) => {
           )}
 
           <div className="flex justify-center mb-2.5">
-            <div className="dark-logo-plate w-24 h-20 rounded-2xl bg-white/95 flex items-center justify-center border border-white/60 shadow-md p-1 overflow-hidden">
-              <SawaariLogo variant="badge" className="w-full h-full" />
+            <div className="w-22 h-22 rounded-2xl bg-[#FBEDE4] flex items-center justify-center border border-white/70 shadow-md overflow-hidden">
+              <SawaariLogo variant="badge" className="w-full h-full object-contain" />
             </div>
           </div>
 

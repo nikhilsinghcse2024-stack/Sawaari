@@ -73,8 +73,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="absolute -left-6 -bottom-6 w-28 h-28 bg-violet-400/30 rounded-full blur-xl pointer-events-none" />
         
         {/* Floating brand vehicle sticker */}
-        <div className="dark-logo-plate absolute right-3 top-3 w-24 h-20 bg-white/95 rounded-2xl p-1 shadow-lg pointer-events-none select-none flex items-center justify-center overflow-hidden">
-          <SawaariLogo variant="badge" className="w-full h-full object-contain" />
+        <div className="absolute right-3 top-3 w-24 h-24 bg-[#FBEDE4] rounded-2xl shadow-lg pointer-events-none select-none flex items-center justify-center overflow-hidden border border-white/60">
+          <img
+            src="/assets/aistudio/Enhsfbrfergreger_f0fa18cc.png"
+            alt="Sawaari - Campus Ride-Sharing"
+            draggable={false}
+            className="w-full h-full object-contain scale-[1.06]"
+          />
         </div>
 
         <div className="relative z-10 space-y-2.5">
@@ -83,7 +88,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <span>100% Sharda Agra Verified</span>
           </div>
 
-          <h2 className="font-heading font-extrabold text-2xl leading-tight drop-shadow-xs pr-24">
+          <h2 className="font-heading font-extrabold text-2xl leading-tight drop-shadow-xs pr-28">
             Share rides. <br />Save money. Skip autos.
           </h2>
 
@@ -215,7 +220,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {upcomingRides.length === 0 ? (
           <div className="bg-white rounded-3xl p-8 border border-stone-200/80 text-center space-y-3 shadow-xs">
-            <div className="dark-logo-plate w-28 h-24 rounded-2xl bg-white border border-stone-200 p-1 flex items-center justify-center mx-auto shadow-xs overflow-hidden">
+            <div className="w-24 h-24 rounded-2xl bg-[#FBEDE4] border border-stone-200 flex items-center justify-center mx-auto shadow-xs overflow-hidden">
               <SawaariLogo variant="badge" className="w-full h-full object-contain" />
             </div>
             <h4 className="font-heading font-extrabold text-base text-stone-900">

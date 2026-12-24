@@ -39,6 +39,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [firebaseUserUid, setFirebaseUserUid] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
   const [activeTab, setActiveTab] = useState<NavigationTab>('home');
   const [rides, setRides] = useState<Ride[]>([]);
 
@@ -88,6 +89,12 @@ export default function App() {
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [showDevQuota, setShowDevQuota] = useState(false);
   const [devQuota, setDevQuota] = useState(() => getDevQuotaSummary());
+
+  // Minimum 3-second opening preview splash screen
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSplashDone(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Dark / Light theme state persisted in localStorage
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -420,21 +427,23 @@ export default function App() {
     onInstall: pwa.promptInstall,
   };
 
-  if (!authChecked) {
+  if (!authChecked || !splashDone) {
     return (
-      <div className="min-h-dvh bg-stone-100 dark:bg-slate-950">
-        <div className="mobile-shell bg-fun-theme items-center justify-center p-4">
-          <div className="text-center space-y-3 bg-white/95 backdrop-blur-md p-6 rounded-3xl shadow-xl border border-stone-200/80 max-w-xs w-full">
-            <div className="dark-logo-plate max-w-[230px] mx-auto rounded-2xl p-2 bg-white">
-              <SawaariLogo variant="full" className="w-full h-auto drop-shadow-sm" />
-            </div>
-            <div>
-              <p className="text-[11px] font-bold text-[#135b57] uppercase tracking-widest mt-1">
-                Sharda University Agra
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-2 text-xs text-stone-500 pt-1">
-              <div className="w-3.5 h-3.5 border-2 border-teal-600 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-dvh bg-[#FEE2D7] dark:bg-slate-950">
+        <div className="mobile-shell bg-[#FEE2D7] dark:bg-slate-950 flex flex-col items-center justify-between pt-safe pb-safe">
+          <div className="flex-1 w-full flex items-center justify-center px-0">
+            <img
+              src="/assets/aistudio/23-12-2026_23_11_512222222.png_d35f2f25_2K_1ab76757.png"
+              alt="Sawaari - Ride together. Save together."
+              className="w-full max-w-[430px] h-auto max-h-[82dvh] object-contain select-none dark:rounded-3xl dark:px-3"
+            />
+          </div>
+          <div className="text-center space-y-1.5 pb-6 px-4 shrink-0">
+            <p className="text-[11px] font-bold text-[#135b57] dark:text-teal-300 uppercase tracking-widest">
+              Sharda University Agra
+            </p>
+            <div className="flex items-center justify-center gap-2 text-xs text-stone-700 dark:text-slate-300">
+              <div className="w-3.5 h-3.5 border-2 border-[#17BFB6] border-t-transparent rounded-full animate-spin" />
               <span>Connecting campus rides...</span>
             </div>
           </div>

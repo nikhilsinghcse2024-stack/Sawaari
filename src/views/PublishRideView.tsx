@@ -6,6 +6,7 @@ import { LocationInput } from '../components/LocationInput';
 import { VehicleSelector } from '../components/VehicleSelector';
 import { VehicleIcon } from '../components/VehicleIcon';
 import { LazyInteractiveMap } from '../components/LazyInteractiveMap';
+import { SERVICE_AREA, isInsideServiceArea } from '../config/serviceArea';
 import confetti from 'canvas-confetti';
 import {
   PlusCircle,
@@ -53,6 +54,8 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
 
   const [fromPoint, setFromPoint] = useState<LocationPoint | null>(null);
   const [toPoint, setToPoint] = useState<LocationPoint | null>(null);
+  const [pickupMapSignal, setPickupMapSignal] = useState<number>(0);
+  const [dropoffMapSignal, setDropoffMapSignal] = useState<number>(0);
   const [departureDate, setDepartureDate] = useState<string>(defaultFutureDate.dateStr);
   const [departureTime, setDepartureTime] = useState<string>(defaultFutureDate.timeStr);
   const [isRecurring, setIsRecurring] = useState<boolean>(false);
@@ -111,6 +114,13 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
       setError('Pickup and destination cannot be identical');
       return;
     }
+    if (
+      !isInsideServiceArea(fromPoint.lat, fromPoint.lng) ||
+      !isInsideServiceArea(toPoint.lat, toPoint.lng)
+    ) {
+      setError(SERVICE_AREA.messages.publishOutside);
+      return;
+    }
 
     const combinedDeparture = `${departureDate}T${departureTime}:00`;
     const depMs = new Date(combinedDeparture).getTime();
@@ -124,6 +134,13 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
 
   const handlePublishSubmit = async () => {
     if (!fromPoint || !toPoint || submittingRef.current) return;
+    if (
+      !isInsideServiceArea(fromPoint.lat, fromPoint.lng) ||
+      !isInsideServiceArea(toPoint.lat, toPoint.lng)
+    ) {
+      setError(SERVICE_AREA.messages.publishOutside);
+      return;
+    }
     submittingRef.current = true;
     try {
       setLoading(true);
@@ -205,25 +222,29 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
             <div className="space-y-3">
               <LocationInput
                 label="Pickup Location"
-                placeholder="Type Sharda hostel, main gate, or city point..."
+                placeholder="Search colony, gate, or landmark in Agra..."
                 value={fromPoint}
                 onChange={(pt) => setFromPoint(pt)}
                 accentColor="emerald"
+                allowMeetingNote={true}
+                openMapSignal={pickupMapSignal}
               />
 
               <LocationInput
                 label="Destination Point"
-                placeholder="Type Agra Cantt, Raja Ki Mandi, or campus block..."
+                placeholder="Search destination, station, or street in Agra..."
                 value={toPoint}
                 onChange={(pt) => setToPoint(pt)}
                 accentColor="indigo"
+                allowMeetingNote={true}
+                openMapSignal={dropoffMapSignal}
               />
 
-              {/* Embedded Map Preview Pinning selected point or route */}
-              <div className="mt-2 space-y-1">
+              {/* Embedded Map Preview (read-only pan/zoom so taps never hijack Pickup) */}
+              <div className="mt-2 space-y-2">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-stone-500 px-1">
                   <span className="flex items-center gap-1">
-                    <span>Agra Route & Pinpoints Preview</span>
+                    <span>Route & Pin Preview</span>
                     <span className="text-emerald-700 font-bold">
                       {fromPoint && toPoint ? '• Connected' : fromPoint || toPoint ? '• 1 point' : ''}
                     </span>
@@ -234,12 +255,28 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
                   toPoint={toPoint}
                   singlePoint={fromPoint && !toPoint ? fromPoint : !fromPoint && toPoint ? toPoint : null}
                   className="h-52 w-full rounded-2xl"
-                  showAllAgraPins={true}
-                  showSearchAndFilters={true}
-                  allowCustomPinDrop={true}
-                  onSelectPickup={(pt) => setFromPoint(pt)}
-                  onSelectDropoff={(pt) => setToPoint(pt)}
+                  showAllAgraPins={false}
+                  showSearchAndFilters={false}
+                  allowCustomPinDrop={false}
                 />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPickupMapSignal((n) => n + 1)}
+                    className="py-2 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{fromPoint ? 'Change Pickup (A)' : 'Set Pickup (A) on Map'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDropoffMapSignal((n) => n + 1)}
+                    className="py-2 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>{toPoint ? 'Change Dropoff (B)' : 'Set Dropoff (B) on Map'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -456,19 +493,27 @@ export const PublishRideView: React.FC<PublishRideViewProps> = ({
           />
 
           {/* Route Info */}
-          <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200/80 space-y-2">
+          <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200/80 space-y-2.5">
             <div className="flex items-start gap-2.5">
               <div className="w-3 h-3 rounded-full bg-emerald-500 mt-1 shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs text-stone-500 font-semibold">Pickup:</div>
                 <div className="text-xs font-bold text-stone-900">{fromPoint.name}</div>
+                <div className="text-[11px] text-stone-500 truncate">{fromPoint.address || fromPoint.landmark}</div>
+                {fromPoint.note && (
+                  <div className="text-[11px] text-indigo-700 font-medium mt-0.5">Note: “{fromPoint.note}”</div>
+                )}
               </div>
             </div>
             <div className="flex items-start gap-2.5">
               <div className="w-3 h-3 rounded-full bg-indigo-600 mt-1 shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs text-stone-500 font-semibold">Dropoff:</div>
                 <div className="text-xs font-bold text-stone-900">{toPoint.name}</div>
+                <div className="text-[11px] text-stone-500 truncate">{toPoint.address || toPoint.landmark}</div>
+                {toPoint.note && (
+                  <div className="text-[11px] text-indigo-700 font-medium mt-0.5">Note: “{toPoint.note}”</div>
+                )}
               </div>
             </div>
           </div>

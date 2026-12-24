@@ -37,7 +37,7 @@ export const Header: React.FC<HeaderProps> = ({
         
         {/* Brand & Campus Tag */}
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="dark-logo-plate w-14 h-12 rounded-2xl bg-white border border-stone-200/90 flex items-center justify-center shadow-sm shadow-teal-950/10 overflow-hidden shrink-0">
+          <div className="w-12 h-12 rounded-2xl bg-[#FBEDE4] border border-stone-200/90 flex items-center justify-center shadow-sm shadow-teal-950/10 overflow-hidden shrink-0">
             <SawaariLogo variant="badge" className="w-full h-full object-contain" />
           </div>
 

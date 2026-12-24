@@ -7,8 +7,10 @@ export interface LocationCategory {
   color: string;
 }
 
+export const SHARDA_DEFAULT_COORDS: [number, number] = [27.2492, 77.8375];
+
 export const AGRA_LOCATION_CATEGORIES: LocationCategory[] = [
-  { id: 'all', label: 'All Agra Pins', icon: '📍', color: '#4f46e5' },
+  { id: 'all', label: 'All Saved', icon: '📍', color: '#4f46e5' },
   { id: 'campus', label: 'Sharda Campus & Runakta', icon: '🎓', color: '#059669' },
   { id: 'transit', label: 'Stations & ISBT', icon: '🚆', color: '#2563eb' },
   { id: 'junction', label: 'Crossings & Highways', icon: '🚦', color: '#6366f1' },
@@ -523,7 +525,34 @@ export const CAMPUS_LOCATIONS: LocationPoint[] = [
   }
 ];
 
-// Helper: Calculate distance between two lat/lng coordinates (in km)
+// Deterministic slug for saved pickup points (cached once in memory)
+function slugifyPickupId(name: string, index: number): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60);
+  return `pp_${index}_${clean || 'point'}`;
+}
+
+let cachedSavedPickupPoints: LocationPoint[] | null = null;
+
+/**
+ * Returns saved campus/city pickup points enriched with deterministic
+ * pickupPointId, type='pickupPoint', and address — cached once in memory.
+ */
+export function getSavedPickupPoints(): LocationPoint[] {
+  if (cachedSavedPickupPoints) return cachedSavedPickupPoints;
+  cachedSavedPickupPoints = CAMPUS_LOCATIONS.map((loc, idx) => ({
+    ...loc,
+    type: 'pickupPoint' as const,
+    pickupPointId: loc.pickupPointId || slugifyPickupId(loc.name, idx),
+    address: loc.address || `${loc.name}, ${loc.landmark}, Agra`,
+  }));
+  return cachedSavedPickupPoints;
+}
+
+// Helper: Calculate exact distance between two lat/lng coordinates (in km)
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371; // Earth's radius in km
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -535,15 +564,16 @@ export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lo
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c * 10) / 10;
+  return Math.round(R * c * 100) / 100;
 }
 
 // Helper: Find nearest pinned Agra location given custom coordinates
 export function findNearestAgraLocation(lat: number, lng: number): { location: LocationPoint; distanceKm: number } {
-  let nearest = CAMPUS_LOCATIONS[0];
+  const points = getSavedPickupPoints();
+  let nearest = points[0];
   let minDistance = calculateDistanceKm(lat, lng, nearest.lat, nearest.lng);
 
-  for (const loc of CAMPUS_LOCATIONS) {
+  for (const loc of points) {
     const d = calculateDistanceKm(lat, lng, loc.lat, loc.lng);
     if (d < minDistance) {
       minDistance = d;
@@ -557,7 +587,7 @@ export function findNearestAgraLocation(lat: number, lng: number): { location: L
 // Helper: Filter locations by query and category
 export function filterAgraLocations(query: string, category: string = 'all'): LocationPoint[] {
   const q = query.toLowerCase().trim();
-  return CAMPUS_LOCATIONS.filter((loc) => {
+  return getSavedPickupPoints().filter((loc) => {
     const matchesCategory = category === 'all' || loc.category === category;
     if (!matchesCategory) return false;
     if (!q) return true;

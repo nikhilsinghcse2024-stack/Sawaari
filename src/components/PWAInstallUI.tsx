@@ -65,7 +65,7 @@ export const PWAInstallBanner: React.FC<
     >
       <div className="pointer-events-auto bg-[#FFE1D6] text-stone-900 border-2 border-stone-900 rounded-2xl p-3 shadow-[3px_3px_0_#1c1917] flex items-start gap-2.5">
         <img
-          src="/icons/icon-192.png"
+          src="/icons/icon-192.png?v=3"
           alt="Sawaari"
           className="w-11 h-11 rounded-xl border-2 border-stone-900 object-cover shrink-0 bg-[#FFE1D6]"
         />
@@ -209,7 +209,7 @@ export const PWAInstallButton: React.FC<
         >
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="/icons/icon-192.png"
+              src="/icons/icon-192.png?v=3"
               alt=""
               className="w-8 h-8 rounded-lg border border-stone-900 object-cover shrink-0 bg-[#FFE1D6]"
             />
@@ -242,7 +242,7 @@ export const PWAInstallButton: React.FC<
         <div className="mobile-fixed-frame inset-y-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-[#FFE1D6] text-stone-900 border-2 border-stone-900 rounded-3xl p-5 max-w-sm w-full shadow-[5px_5px_0_#1c1917] space-y-3.5 text-center">
             <img
-              src="/icons/icon-192.png"
+              src="/icons/icon-192.png?v=3"
               alt="Sawaari"
               className="w-16 h-16 rounded-2xl border-2 border-stone-900 mx-auto bg-[#FFE1D6]"
             />

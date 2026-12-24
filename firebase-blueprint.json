@@ -50,6 +50,23 @@
       },
       "required": ["id", "name", "photoURL", "rating", "ratingCount"]
     },
+    "LocationPoint": {
+      "title": "LocationPoint",
+      "description": "Origin or destination coordinate point stored with a ride (legacy-safe optional fields)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "landmark": { "type": "string", "maxLength": 300 },
+        "address": { "type": "string", "maxLength": 300 },
+        "lat": { "type": "number", "description": "Latitude within wide Agra service box (26.95 to 27.45)" },
+        "lng": { "type": "number", "description": "Longitude within wide Agra service box (77.65 to 78.30)" },
+        "type": { "type": "string", "enum": ["pickupPoint", "landmark", "custom"] },
+        "category": { "type": "string", "enum": ["campus", "transit", "junction", "market", "residential", "landmark", "custom"] },
+        "pickupPointId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["name", "lat", "lng"]
+    },
     "Ride": {
       "title": "Ride",
       "description": "Campus ride posted by a driver",
@@ -58,8 +75,8 @@
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "driverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "driver": { "type": "object", "description": "Snapshot of driver non-PII public info" },
-        "fromLocation": { "type": "object" },
-        "toLocation": { "type": "object" },
+        "fromLocation": { "$ref": "LocationPoint" },
+        "toLocation": { "$ref": "LocationPoint" },
         "departureTime": { "type": "string", "maxLength": 40 },
         "selectedDates": { "type": "array" },
         "recurringDays": { "type": "array" },

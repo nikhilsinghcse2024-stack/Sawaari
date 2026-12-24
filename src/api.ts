@@ -590,6 +590,11 @@ export const api = {
   async getRides(filters?: {
     from?: string;
     to?: string;
+    fromLat?: number;
+    fromLng?: number;
+    toLat?: number;
+    toLng?: number;
+    radiusKm?: number;
     date?: string;
     vehicleType?: string;
     femaleOnly?: boolean;
@@ -605,6 +610,11 @@ export const api = {
     const params = new URLSearchParams();
     if (filters?.from) params.set('from', filters.from);
     if (filters?.to) params.set('to', filters.to);
+    if (filters?.fromLat !== undefined) params.set('fromLat', String(filters.fromLat));
+    if (filters?.fromLng !== undefined) params.set('fromLng', String(filters.fromLng));
+    if (filters?.toLat !== undefined) params.set('toLat', String(filters.toLat));
+    if (filters?.toLng !== undefined) params.set('toLng', String(filters.toLng));
+    if (filters?.radiusKm !== undefined) params.set('radiusKm', String(filters.radiusKm));
     if (filters?.date) params.set('date', filters.date);
     if (filters?.vehicleType) params.set('vehicleType', filters.vehicleType);
     if (filters?.femaleOnly) params.set('femaleOnly', 'true');

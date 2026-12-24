@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Ride, UserProfile, BookingRequest } from '../types';
 import { LazyInteractiveMap } from './LazyInteractiveMap';
+import {
+  normalizeLocationPoint,
+  getLocationTypeLabel,
+  formatDistance,
+} from '../services/freeGeoService';
 import { api, formatFriendlyErrorMessage } from '../api';
 import { getRideBookingEligibility } from '../utils/rideEligibility';
 import { VehicleIcon } from './VehicleIcon';
@@ -187,38 +192,75 @@ export const RideDetailsModal: React.FC<RideDetailsModalProps> = ({
           {/* Interactive Map View with Route Line */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs text-stone-600 font-semibold px-1">
-              <span>Interactive Campus Route</span>
-              <span className="text-stone-400 text-[11px]">Pins & Polyline route</span>
+              <span>Interactive Route Map</span>
+              <span className="text-stone-400 text-[11px]">
+                {formatDistance(
+                  Math.hypot(
+                    (normalizeLocationPoint(ride.toLocation).lat - normalizeLocationPoint(ride.fromLocation).lat) * 111320,
+                    (normalizeLocationPoint(ride.toLocation).lng - normalizeLocationPoint(ride.fromLocation).lng) * 111320 * Math.cos((normalizeLocationPoint(ride.fromLocation).lat * Math.PI) / 180)
+                  )
+                )} approx.
+              </span>
             </div>
             <LazyInteractiveMap
-              fromPoint={ride.fromLocation}
-              toPoint={ride.toLocation}
-              className="h-44 w-full rounded-2xl"
+              fromPoint={normalizeLocationPoint(ride.fromLocation)}
+              toPoint={normalizeLocationPoint(ride.toLocation)}
+              showAllAgraPins={false}
+              showSearchAndFilters={false}
+              interactive={true}
+              allowCustomPinDrop={false}
+              className="h-48 w-full rounded-2xl"
             />
           </div>
 
           {/* Route Text Breakdown */}
-          <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200/80 space-y-3">
-            <div className="flex items-start gap-3">
-              <div className="w-4 h-4 rounded-full bg-emerald-500 ring-4 ring-emerald-100 mt-1 shrink-0" />
-              <div>
-                <div className="text-xs text-emerald-700 font-bold uppercase tracking-wider">Pickup Point</div>
-                <div className="text-sm font-bold text-stone-900">{ride.fromLocation.name}</div>
-                <div className="text-xs text-stone-500">{ride.fromLocation.landmark}</div>
+          {(() => {
+            const safeFrom = normalizeLocationPoint(ride.fromLocation);
+            const safeTo = normalizeLocationPoint(ride.toLocation);
+            return (
+              <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200/80 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-4 h-4 rounded-full bg-emerald-500 ring-4 ring-emerald-100 mt-1 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs text-emerald-700 font-bold uppercase tracking-wider">Pickup Point</span>
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
+                        {getLocationTypeLabel(safeFrom.type)}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-stone-900">{safeFrom.name}</div>
+                    <div className="text-xs text-stone-500">{safeFrom.address || safeFrom.landmark}</div>
+                    {safeFrom.note && (
+                      <div className="mt-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200/70 rounded-lg px-2 py-1">
+                        Spot note: {safeFrom.note}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="ml-2 pl-4 border-l-2 border-dashed border-stone-300 py-1 text-xs text-stone-400 font-medium">
+                  Direct shared route
+                </div>
+                <div className="flex items-start gap-3">
+                  <div className="w-4 h-4 rounded-full bg-indigo-600 ring-4 ring-indigo-100 mt-1 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs text-indigo-700 font-bold uppercase tracking-wider">Dropoff Point</span>
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800">
+                        {getLocationTypeLabel(safeTo.type)}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-stone-900">{safeTo.name}</div>
+                    <div className="text-xs text-stone-500">{safeTo.address || safeTo.landmark}</div>
+                    {safeTo.note && (
+                      <div className="mt-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200/70 rounded-lg px-2 py-1">
+                        Spot note: {safeTo.note}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="ml-2 pl-4 border-l-2 border-dashed border-stone-300 py-1 text-xs text-stone-400 font-medium">
-              Direct campus commute
-            </div>
-            <div className="flex items-start gap-3">
-              <div className="w-4 h-4 rounded-full bg-indigo-600 ring-4 ring-indigo-100 mt-1 shrink-0" />
-              <div>
-                <div className="text-xs text-indigo-700 font-bold uppercase tracking-wider">Dropoff Point</div>
-                <div className="text-sm font-bold text-stone-900">{ride.toLocation.name}</div>
-                <div className="text-xs text-stone-500">{ride.toLocation.landmark}</div>
-              </div>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Departure Info & Seats Pricing */}
           <div className="grid grid-cols-2 gap-3">

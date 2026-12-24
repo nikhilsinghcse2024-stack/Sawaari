@@ -29,12 +29,18 @@ export interface UserProfile {
   createdAt: string;
 }
 
+export type LocationPointType = 'pickupPoint' | 'landmark' | 'custom';
+
 export interface LocationPoint {
   name: string;
   landmark: string;
   lat: number;
   lng: number;
   category?: 'campus' | 'transit' | 'junction' | 'market' | 'residential' | 'landmark' | 'custom';
+  address?: string;
+  type?: LocationPointType;
+  pickupPointId?: string;
+  note?: string;
 }
 
 export interface Ride {

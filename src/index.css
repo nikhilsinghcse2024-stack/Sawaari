@@ -50,6 +50,31 @@
   border: none !important;
 }
 
+/* Keep required OpenStreetMap attribution visible but compact and subtle */
+.leaflet-container .leaflet-control-attribution {
+  font-size: 8.5px !important;
+  line-height: 1.2 !important;
+  padding: 1px 4px !important;
+  margin: 0 !important;
+  background: rgba(255, 255, 255, 0.55) !important;
+  backdrop-filter: blur(2px);
+  color: rgba(51, 65, 85, 0.72) !important;
+  border-top-left-radius: 6px;
+  opacity: 0.7;
+  transition: opacity 0.15s ease;
+}
+.leaflet-container .leaflet-control-attribution:hover,
+.leaflet-container .leaflet-control-attribution:focus-within {
+  opacity: 1;
+}
+.leaflet-container .leaflet-control-attribution a {
+  color: rgba(51, 65, 85, 0.8) !important;
+  text-decoration: none;
+}
+.leaflet-container .leaflet-control-attribution a:hover {
+  text-decoration: underline;
+}
+
 /* Playful pulse and gentle float animations */
 @keyframes playful-bounce {
   0%, 100% { transform: translateY(0); }
@@ -589,5 +614,12 @@ html.dark .leaflet-bar a {
 html.dark .leaflet-bar a:hover {
   background-color: #334155 !important;
   color: #ffffff !important;
+}
+html.dark .leaflet-container .leaflet-control-attribution {
+  background: rgba(15, 23, 42, 0.55) !important;
+  color: rgba(203, 213, 225, 0.7) !important;
+}
+html.dark .leaflet-container .leaflet-control-attribution a {
+  color: rgba(203, 213, 225, 0.8) !important;
 }
 

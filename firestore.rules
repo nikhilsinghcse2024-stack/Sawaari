@@ -162,6 +162,21 @@ service cloud.firestore {
         isOptString(data, 'updatedAt', 40);
     }
 
+    function isValidLocationPoint(loc) {
+      return loc is map &&
+        loc.keys().hasAll(['name', 'lat', 'lng']) &&
+        loc.keys().hasOnly(['name', 'landmark', 'lat', 'lng', 'category', 'address', 'type', 'pickupPointId', 'note']) &&
+        loc.name is string && loc.name.size() >= 1 && loc.name.size() <= 200 &&
+        loc.lat is number && loc.lat >= 26.95 && loc.lat <= 27.45 &&
+        loc.lng is number && loc.lng >= 77.65 && loc.lng <= 78.30 &&
+        isOptString(loc, 'landmark', 300) &&
+        isOptString(loc, 'address', 300) &&
+        isOptString(loc, 'pickupPointId', 128) &&
+        isOptString(loc, 'note', 80) &&
+        (!('type' in loc) || loc.type in ['pickupPoint', 'landmark', 'custom']) &&
+        (!('category' in loc) || loc.category in ['campus', 'transit', 'junction', 'market', 'residential', 'landmark', 'custom']);
+    }
+
     function isValidRide(data) {
       let maxSeats = data.vehicleType == 'car' ? 4 : 1;
       return data.keys().hasAll([
@@ -186,8 +201,8 @@ service cloud.firestore {
         isOptString(data, 'vehicleModel', 100) &&
         isOptString(data, 'notes', 500) &&
         (!('driver' in data) || data.driver is map) &&
-        (!('fromLocation' in data) || data.fromLocation is map) &&
-        (!('toLocation' in data) || data.toLocation is map) &&
+        (!('fromLocation' in data) || isValidLocationPoint(data.fromLocation)) &&
+        (!('toLocation' in data) || isValidLocationPoint(data.toLocation)) &&
         (!('selectedDates' in data) || (data.selectedDates is list && data.selectedDates.size() <= 31 && (data.selectedDates.size() == 0 || data.selectedDates[0] is string))) &&
         (!('recurringDays' in data) || (data.recurringDays is list && data.recurringDays.size() <= 7 && (data.recurringDays.size() == 0 || data.recurringDays[0] is string)));
     }

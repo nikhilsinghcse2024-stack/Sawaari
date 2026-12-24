@@ -2,21 +2,24 @@
  * NEVER caches Firestore, Firebase Auth, Google APIs, Brevo/OTP, /api/*, or POST requests.
  */
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v11';
 const SHELL_CACHE = `sawaari-shell-${CACHE_VERSION}`;
 const FONT_CACHE = `sawaari-fonts-${CACHE_VERSION}`;
 
 const APP_SHELL_URLS = [
   '/',
   '/offline.html',
-  '/manifest.webmanifest',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/icon-512-maskable.png',
-  '/apple-touch-icon.png',
+  '/manifest.webmanifest?v=3',
+  '/icons/icon-192.png?v=3',
+  '/icons/icon-512.png?v=3',
+  '/icons/icon-512-maskable.png?v=3',
+  '/apple-touch-icon.png?v=3',
   '/favicon-32x32.png',
   '/favicon.ico',
-  '/assets/aistudio/42946218217_588c3573.png',
+  '/assets/aistudio/Logo_png_7868d7a5.png',
+  '/assets/aistudio/Enhsfbrfergreger_f0fa18cc.png',
+  '/assets/aistudio/Enhsfbrfergreger-Photoroom_6ce283d2.png',
+  '/assets/aistudio/23-12-2026_23_11_512222222.png_d35f2f25_2K_1ab76757.png',
 ];
 
 const NEVER_CACHE_HOSTS = [
@@ -32,6 +35,10 @@ const NEVER_CACHE_HOSTS = [
   'sentry.io',
   'ingest.sentry.io',
   'tile.openstreetmap.org',
+  'photon.komoot.io',
+  'nominatim.openstreetmap.org',
+  'overpass-api.de',
+  'router.project-osrm.org',
 ];
 
 function shouldBypassCache(request, url) {

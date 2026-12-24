@@ -891,11 +891,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* SAWAARI BRANDING CARD */}
       <div className="bg-white rounded-3xl p-6 border border-stone-200/90 shadow-sm text-center flex flex-col items-center">
-        <div className="rounded-2xl px-4 py-2 inline-flex items-center justify-center">
+        <div className="inline-flex items-center justify-center">
           <img
-            src="/assets/aistudio/42946218217_588c3573.png"
-            alt="Sawaari Logo"
-            className="dark-logo-img w-48 h-auto object-contain"
+            src="/assets/aistudio/Enhsfbrfergreger-Photoroom_6ce283d2.png"
+            alt="Sawaari - Campus Ride-Sharing"
+            draggable={false}
+            className="w-44 h-44 object-contain dark:[filter:drop-shadow(0_0_1.5px_rgba(255,255,255,0.8))]"
           />
         </div>
         <h3 className="font-heading font-extrabold text-base text-[#135b57] mt-3">

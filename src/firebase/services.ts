@@ -43,6 +43,13 @@ import {
   getRideBookingEligibility,
   normalizeGender,
 } from '../utils/rideEligibility';
+import {
+  normalizeLocationPoint,
+  getBoundingBox,
+  haversineKm,
+  isValidLatLng,
+} from '../services/freeGeoService';
+import { SERVICE_AREA, isInsideServiceArea } from '../config/serviceArea';
 
 export const COLLEGE_DOMAIN = '@agra.sharda.ac.in';
 
@@ -443,7 +450,20 @@ export async function getRidesPage(
       label: 'getRidesPage',
     });
     trackFirestoreRead(snap.docs.length || 1, 'rides');
-    const rides = snap.docs.map((d) => d.data() as Ride);
+    const rides = snap.docs
+      .map((d) => {
+        const r = d.data() as Ride;
+        return {
+          ...r,
+          fromLocation: normalizeLocationPoint(r.fromLocation),
+          toLocation: normalizeLocationPoint(r.toLocation),
+        };
+      })
+      .filter(
+        (r) =>
+          isInsideServiceArea(r.fromLocation.lat, r.fromLocation.lng) &&
+          isInsideServiceArea(r.toLocation.lat, r.toLocation.lng)
+      );
     const lastCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
     return { rides, lastCursor, hasMore: snap.docs.length === pageSize };
   } catch (error) {
@@ -454,6 +474,11 @@ export async function getRidesPage(
 export async function getRides(filters?: {
   from?: string;
   to?: string;
+  fromLat?: number;
+  fromLng?: number;
+  toLat?: number;
+  toLng?: number;
+  radiusKm?: number;
   date?: string;
   vehicleType?: string;
   femaleOnly?: boolean;
@@ -468,7 +493,7 @@ export async function getRides(filters?: {
     return [];
   }
   try {
-    const pageLimit = Math.min(Math.max(filters?.limitCount || 20, 1), 40);
+    const pageLimit = Math.min(Math.max(filters?.limitCount || 30, 1), 50);
     const cutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     const q = query(
       collection(db, 'rides'),
@@ -479,17 +504,52 @@ export async function getRides(filters?: {
     );
     const snap = await withRetry(() => getDocs(q), { label: 'getRides' });
     trackFirestoreRead(snap.docs.length || 1, 'rides');
-    let rides = snap.docs.map((d) => d.data() as Ride);
+    let rides = snap.docs
+      .map((d) => {
+        const r = d.data() as Ride;
+        return {
+          ...r,
+          fromLocation: normalizeLocationPoint(r.fromLocation),
+          toLocation: normalizeLocationPoint(r.toLocation),
+        };
+      })
+      .filter(
+        (r) =>
+          isInsideServiceArea(r.fromLocation.lat, r.fromLocation.lng) &&
+          isInsideServiceArea(r.toLocation.lat, r.toLocation.lng)
+      );
 
-    // Apply client-side secondary filters within the bounded page
-    if (filters?.from) {
+    const radiusKm = Math.max(0.2, filters?.radiusKm ?? 2);
+
+    // Geo bounding-box pre-check + exact haversine filter (falls back to name match only when coords omitted)
+    if (isValidLatLng(filters?.fromLat, filters?.fromLng)) {
+      const bbox = getBoundingBox(filters!.fromLat!, filters!.fromLng!, radiusKm);
+      rides = rides.filter((r) => {
+        const lat = r.fromLocation?.lat;
+        const lng = r.fromLocation?.lng;
+        if (!isValidLatLng(lat, lng)) return false;
+        if (lat < bbox.minLat || lat > bbox.maxLat || lng < bbox.minLng || lng > bbox.maxLng) return false;
+        return haversineKm(filters!.fromLat!, filters!.fromLng!, lat, lng) <= radiusKm;
+      });
+    } else if (filters?.from) {
       const qStr = filters.from.toLowerCase().trim();
       rides = rides.filter((r) => (r.fromLocation?.name || '').toLowerCase().includes(qStr));
     }
-    if (filters?.to) {
+
+    if (isValidLatLng(filters?.toLat, filters?.toLng)) {
+      const bbox = getBoundingBox(filters!.toLat!, filters!.toLng!, radiusKm);
+      rides = rides.filter((r) => {
+        const lat = r.toLocation?.lat;
+        const lng = r.toLocation?.lng;
+        if (!isValidLatLng(lat, lng)) return false;
+        if (lat < bbox.minLat || lat > bbox.maxLat || lng < bbox.minLng || lng > bbox.maxLng) return false;
+        return haversineKm(filters!.toLat!, filters!.toLng!, lat, lng) <= radiusKm;
+      });
+    } else if (filters?.to) {
       const qStr = filters.to.toLowerCase().trim();
       rides = rides.filter((r) => (r.toLocation?.name || '').toLowerCase().includes(qStr));
     }
+
     if (filters?.date) {
       rides = rides.filter((r) => {
         const rideDate = (r.departureTime || '').split('T')[0];
@@ -516,6 +576,15 @@ export async function getRides(filters?: {
         if (filters.timeWindow === 'evening') return hour >= 17 && hour < 22;
         return true;
       });
+    }
+
+    // Sort by closest pickup when searching with coordinates
+    if (isValidLatLng(filters?.fromLat, filters?.fromLng)) {
+      rides.sort(
+        (a, b) =>
+          haversineKm(filters!.fromLat!, filters!.fromLng!, a.fromLocation.lat, a.fromLocation.lng) -
+          haversineKm(filters!.fromLat!, filters!.fromLng!, b.fromLocation.lat, b.fromLocation.lng)
+      );
     }
 
     return rides;
@@ -611,6 +680,15 @@ export async function publishRide(rideData: {
 
     const enforcedFemaleOnly = Boolean(rideData.femaleOnly) && canPublishFemaleOnly({ gender: driverGender === 'unknown' ? 'other' : driverGender });
 
+    const normalizedFrom = normalizeLocationPoint(rideData.fromLocation);
+    const normalizedTo = normalizeLocationPoint(rideData.toLocation);
+    if (
+      !isInsideServiceArea(normalizedFrom.lat, normalizedFrom.lng) ||
+      !isInsideServiceArea(normalizedTo.lat, normalizedTo.lng)
+    ) {
+      throw new Error(SERVICE_AREA.messages.publishOutside);
+    }
+
     const cleanRide: Ride = {
       id,
       driverId: rideData.driverId,
@@ -618,8 +696,8 @@ export async function publishRide(rideData: {
         ...rideData.driver,
         gender: driverGender === 'unknown' ? rideData.driver.gender : driverGender,
       }),
-      fromLocation: rideData.fromLocation,
-      toLocation: rideData.toLocation,
+      fromLocation: normalizedFrom,
+      toLocation: normalizedTo,
       departureTime: rideData.departureTime,
       selectedDates: rideData.selectedDates || [rideData.departureTime.split('T')[0]],
       recurringDays: rideData.recurringDays || [],
@@ -637,7 +715,10 @@ export async function publishRide(rideData: {
     await setDoc(doc(db, 'rides', id), sanitizeForFirestore(cleanRide));
     return cleanRide;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Female-Only')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Female-Only') || error.message.includes(SERVICE_AREA.name))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, path);

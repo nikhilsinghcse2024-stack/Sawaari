@@ -16,11 +16,13 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-// Configure Firestore with persistent local cache for offline reliability
+// Configure Firestore with persistent local cache and auto-detected long polling
+// (prevents 10s WebChannel stalls on campus Wi-Fi, mobile proxies, and embedded iframes)
 let firestoreInstance;
 try {
   firestoreInstance = initializeFirestore(app, {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+    experimentalAutoDetectLongPolling: true,
     ignoreUndefinedProperties: true
   }, firebaseConfig.firestoreDatabaseId);
 } catch {
@@ -38,12 +40,20 @@ setPersistence(auth, browserLocalPersistence).catch((err) => {
 
 // Boot connection check as mandated by Firebase integration guidelines
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('[Firebase] Client is currently offline; offline cache active.');
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      msg.includes('the client is offline') ||
+      msg.includes('Could not reach Cloud Firestore backend') ||
+      msg.includes('unavailable')
+    ) {
+      console.warn('[Firebase] Firestore temporarily unreachable; serving from local cache until reconnected.');
     }
     return false;
   }

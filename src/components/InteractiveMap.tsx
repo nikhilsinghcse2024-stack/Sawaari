@@ -2,24 +2,37 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import L from 'leaflet';
 import { LocationPoint } from '../types';
 import {
-  CAMPUS_LOCATIONS,
   AGRA_LOCATION_CATEGORIES,
-  calculateDistanceKm,
-  findNearestAgraLocation,
-  LocationCategory
+  getSavedPickupPoints,
 } from '../data/campusLocations';
+import {
+  SERVICE_AREA,
+  isInsideServiceArea,
+  getServiceAreaLeafletBounds,
+} from '../config/serviceArea';
+import {
+  NearbySuggestion,
+  fetchDrivingRoute,
+  formatDistance,
+  haversineMeters,
+  reverseGeocode,
+  searchPlaces,
+  PlaceSuggestion,
+  findNearbySavedPickupPoints,
+  normalizeLocationPoint,
+} from '../services/freeGeoService';
 import {
   Search,
   Navigation,
-  MapPin,
   X,
   Compass,
   Layers,
   ChevronUp,
   ChevronDown,
   CheckCircle,
-  ExternalLink,
-  ZoomIn
+  ZoomIn,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 
 interface InteractiveMapProps {
@@ -36,6 +49,15 @@ interface InteractiveMapProps {
   allowCustomPinDrop?: boolean;
   activePinMode?: 'pickup' | 'dropoff' | null;
   onPinModeChange?: (mode: 'pickup' | 'dropoff') => void;
+  // Enhanced props for worldwide picker & nearby suggestions
+  activePin?: LocationPoint | null;
+  nearbySaved?: NearbySuggestion[];
+  nearbyLandmarks?: NearbySuggestion[];
+  onPinDrop?: (lat: number, lng: number) => void;
+  onSuggestionSelect?: (suggestion: NearbySuggestion) => void;
+  focusTarget?: { lat: number; lng: number; zoom?: number; key?: string } | null;
+  hideInternalOverlay?: boolean;
+  onRouteInfo?: (info: { distanceMeters: number; durationSeconds: number; isFallback: boolean } | null) => void;
 }
 
 export const InteractiveMap: React.FC<InteractiveMapProps> = ({
@@ -52,41 +74,58 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   allowCustomPinDrop = true,
   activePinMode: externalActivePinMode,
   onPinModeChange,
+  activePin,
+  nearbySaved = [],
+  nearbyLandmarks = [],
+  onPinDrop,
+  onSuggestionSelect,
+  focusTarget,
+  hideInternalOverlay = false,
+  onRouteInfo,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const pinsLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const nearbyLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const lastFittedRouteRef = useRef<string>('');
+  const lastFocusKeyRef = useRef<string>('');
+  const routeAbortRef = useRef<AbortController | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const reverseAbortRef = useRef<AbortController | null>(null);
 
-  // Local active pin mode if not controlled externally
   const [internalPinMode, setInternalPinMode] = useState<'pickup' | 'dropoff'>(
     fromPoint && !toPoint ? 'dropoff' : 'pickup'
   );
-
   const currentPinMode = externalActivePinMode !== undefined ? externalActivePinMode : internalPinMode;
 
   const handleSetPinMode = (mode: 'pickup' | 'dropoff') => {
-    if (onPinModeChange) {
-      onPinModeChange(mode);
-    }
+    if (onPinModeChange) onPinModeChange(mode);
     setInternalPinMode(mode);
   };
 
-  // Filter & Search states
+  // Overlay filter & search state (used when not inside external picker modal)
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [remoteResults, setRemoteResults] = useState<PlaceSuggestion[]>([]);
+  const [isSearching, setIsSearching] = useState<boolean>(false);
   const [selectedPin, setSelectedPin] = useState<LocationPoint | null>(singlePoint || null);
   const [customNameInput, setCustomNameInput] = useState<string>('');
   const [isLocating, setIsLocating] = useState<boolean>(false);
+  const [mapNotice, setMapNotice] = useState<string | null>(null);
   const [isExpandedFilters, setIsExpandedFilters] = useState<boolean>(false);
+  const [routeStatus, setRouteStatus] = useState<{ distanceMeters: number; durationSeconds: number; isFallback: boolean } | null>(null);
 
-  // Keep a ref of latest callbacks and state to avoid stale closures in Leaflet events
+  const savedPickupPoints = useMemo(() => getSavedPickupPoints(), []);
+
   const latestPropsRef = useRef({
     onSelectPickup,
     onSelectDropoff,
     onSelectLocation,
     currentPinMode,
+    onPinDrop,
+    onSuggestionSelect,
+    hideInternalOverlay,
   });
 
   useEffect(() => {
@@ -95,10 +134,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       onSelectDropoff,
       onSelectLocation,
       currentPinMode,
+      onPinDrop,
+      onSuggestionSelect,
+      hideInternalOverlay,
     };
   });
 
-  // Sync selected pin with singlePoint prop if updated from outside
   useEffect(() => {
     if (singlePoint) {
       setSelectedPin(singlePoint);
@@ -106,41 +147,78 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
   }, [singlePoint]);
 
-  // Whenever selectedPin changes, sync customNameInput
   useEffect(() => {
     if (selectedPin) {
       setCustomNameInput(selectedPin.name);
     }
   }, [selectedPin]);
 
-  // Sharda University Agra reference coords
-  const SHARDA_AGRA_COORDS: [number, number] = [27.2492, 77.8375];
+  // Debounced worldwide search inside standalone map overlay
+  useEffect(() => {
+    if (hideInternalOverlay || !showSearchAndFilters) return;
+    const q = searchQuery.trim();
+    if (q.length < 3) {
+      setRemoteResults([]);
+      setIsSearching(false);
+      return;
+    }
 
-  // Helper for category color & icon
-  const getCategoryMeta = (category?: string) => {
+    const timer = setTimeout(async () => {
+      searchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      searchAbortRef.current = ctrl;
+      setIsSearching(true);
+      try {
+        const res = await searchPlaces(q, {
+          biasLat: isInsideServiceArea(selectedPin?.lat, selectedPin?.lng) ? selectedPin!.lat : SERVICE_AREA.center[0],
+          biasLng: isInsideServiceArea(selectedPin?.lat, selectedPin?.lng) ? selectedPin!.lng : SERVICE_AREA.center[1],
+          limit: 5,
+          signal: ctrl.signal,
+        });
+        if (!ctrl.signal.aborted) {
+          setRemoteResults(res.data);
+          if (res.error) setMapNotice(res.error);
+          else if (res.data.length === 0) setMapNotice(SERVICE_AREA.messages.noResults);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          setMapNotice('Search is slow right now. Tap anywhere on the map to drop a pin.');
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setIsSearching(false);
+      }
+    }, 400);
+
+    return () => {
+      clearTimeout(timer);
+      searchAbortRef.current?.abort();
+    };
+  }, [searchQuery, hideInternalOverlay, showSearchAndFilters]);
+
+  const getCategoryMeta = (category?: string, type?: string) => {
+    if (type === 'custom') return { color: '#f59e0b', icon: '📍', label: 'Exact Spot' };
     switch (category) {
       case 'campus':
         return { color: '#059669', icon: '🎓', label: 'Campus' };
       case 'transit':
         return { color: '#2563eb', icon: '🚆', label: 'Transit' };
       case 'junction':
-        return { color: '#ea580c', icon: '🚦', label: 'Crossing' };
+        return { color: '#4f46e5', icon: '🚦', label: 'Crossing' };
       case 'market':
         return { color: '#7c3aed', icon: '🛍️', label: 'Market' };
       case 'residential':
-        return { color: '#0891b2', icon: '🏘️', label: 'Colony' };
+        return { color: '#0891b2', icon: '🏘️', label: 'Area' };
       case 'landmark':
-        return { color: '#db2777', icon: '🏛️', label: 'Heritage' };
+        return { color: '#db2777', icon: '🏛️', label: 'Landmark' };
       case 'custom':
-        return { color: '#f59e0b', icon: '📍', label: 'Custom' };
+        return { color: '#f59e0b', icon: '📍', label: 'Exact Spot' };
       default:
-        return { color: '#ea580c', icon: '📍', label: 'Agra' };
+        return { color: '#ea580c', icon: '📍', label: 'Pin' };
     }
   };
 
-  // Filtered pin points for the map
-  const visibleAgraLocations = useMemo(() => {
-    return CAMPUS_LOCATIONS.filter((loc) => {
+  const visibleSavedLocations = useMemo(() => {
+    return savedPickupPoints.filter((loc) => {
       const matchesCat = selectedCategory === 'all' || loc.category === selectedCategory;
       if (!matchesCat) return false;
       if (!searchQuery.trim()) return true;
@@ -150,68 +228,138 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         loc.landmark.toLowerCase().includes(q)
       );
     });
-  }, [selectedCategory, searchQuery]);
+  }, [savedPickupPoints, selectedCategory, searchQuery]);
 
-  // 1. Initialize Leaflet Map Instance
+  // Reverse geocode a standalone pin drop cleanly without blocking UI
+  const handleStandalonePinDrop = async (lat: number, lng: number) => {
+    const {
+      onPinDrop: pinDropCb,
+      onSelectPickup: pickCb,
+      onSelectDropoff: dropCb,
+      onSelectLocation: locCb,
+      currentPinMode: mode,
+      hideInternalOverlay: externalMode,
+    } = latestPropsRef.current;
+
+    if (pinDropCb) {
+      if (!isInsideServiceArea(lat, lng)) {
+        setMapNotice(SERVICE_AREA.messages.outsideArea);
+        pinDropCb(lat, lng); // Let external parent show notice & snap back cleanly
+        return;
+      }
+      pinDropCb(lat, lng);
+      if (externalMode) return;
+    }
+
+    if (!isInsideServiceArea(lat, lng)) {
+      setMapNotice(SERVICE_AREA.messages.outsideArea);
+      // Snap map back toward last valid pin or Agra center
+      const snapTo: [number, number] =
+        selectedPin && isInsideServiceArea(selectedPin.lat, selectedPin.lng)
+          ? [selectedPin.lat, selectedPin.lng]
+          : SERVICE_AREA.center;
+      mapInstanceRef.current?.panTo(snapTo, { animate: true });
+      return;
+    }
+
+    const nearby = findNearbySavedPickupPoints(lat, lng, 1500, 1)[0];
+    const initialPoint: LocationPoint = normalizeLocationPoint({
+      name: nearby && nearby.distanceMeters < 100 ? nearby.name : `Pinned Spot (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      landmark: nearby ? `${formatDistance(nearby.distanceMeters)} from ${nearby.name}` : 'Fetching address...',
+      address: `Lat ${lat.toFixed(5)}, Lng ${lng.toFixed(5)}`,
+      lat,
+      lng,
+      category: 'custom',
+      type: 'custom',
+    });
+
+    setSelectedPin(initialPoint);
+    setCustomNameInput(initialPoint.name);
+
+    reverseAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    reverseAbortRef.current = ctrl;
+    try {
+      const rev = await reverseGeocode(lat, lng, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      const resolved = normalizeLocationPoint({
+        name: rev.data.name || initialPoint.name,
+        landmark: rev.data.area || rev.data.city || rev.data.address,
+        address: rev.data.address,
+        lat,
+        lng,
+        category: 'custom',
+        type: 'custom',
+      });
+      setSelectedPin(resolved);
+      setCustomNameInput(resolved.name);
+      if (rev.error) setMapNotice(rev.error);
+
+      if (!externalMode && !pinDropCb) {
+        if (mode === 'pickup' && pickCb) {
+          pickCb(resolved);
+          if (locCb) locCb(resolved, 'from');
+        } else if (mode === 'dropoff' && dropCb) {
+          dropCb(resolved);
+          if (locCb) locCb(resolved, 'to');
+        }
+      }
+    } catch {
+      // Ignore abort / keep exact coordinates
+    }
+  };
+
+  // 1. Initialize Leaflet Map Instance (with required OSM attribution VISIBLE!)
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
-    // Safety check: if container already has a leaflet instance or id, reset it
     if ((mapContainerRef.current as any)._leaflet_id && !mapInstanceRef.current) {
       (mapContainerRef.current as any)._leaflet_id = null;
     }
 
     if (!mapInstanceRef.current) {
       try {
+        const initialCenter: [number, number] =
+          activePin && isInsideServiceArea(activePin.lat, activePin.lng)
+            ? [activePin.lat, activePin.lng]
+            : fromPoint && isInsideServiceArea(fromPoint.lat, fromPoint.lng)
+            ? [fromPoint.lat, fromPoint.lng]
+            : toPoint && isInsideServiceArea(toPoint.lat, toPoint.lng)
+            ? [toPoint.lat, toPoint.lng]
+            : singlePoint && isInsideServiceArea(singlePoint.lat, singlePoint.lng)
+            ? [singlePoint.lat, singlePoint.lng]
+            : SERVICE_AREA.center;
+
         const map = L.map(mapContainerRef.current, {
-          center: SHARDA_AGRA_COORDS,
-          zoom: 12,
+          center: initialCenter,
+          zoom: activePin || singlePoint ? 14 : SERVICE_AREA.defaultZoom,
+          minZoom: SERVICE_AREA.minZoom,
+          maxBounds: getServiceAreaLeafletBounds(),
+          maxBoundsViscosity: 0.9,
           zoomControl: interactive,
           dragging: interactive,
           scrollWheelZoom: interactive,
-          attributionControl: false,
+          attributionControl: true, // Required OpenStreetMap attribution
         });
 
-        // OpenStreetMap Crisp Humanitarian/Standard Tiles
+        map.attributionControl.setPrefix(false);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 19,
-          attribution: '&copy; OpenStreetMap contributors',
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>',
         }).addTo(map);
 
         pinsLayerGroupRef.current = L.layerGroup().addTo(map);
+        nearbyLayerGroupRef.current = L.layerGroup().addTo(map);
         routeLayerGroupRef.current = L.layerGroup().addTo(map);
 
-        // Handle map click for custom pinpoint drop in Agra
-        if (allowCustomPinDrop && interactive) {
+        // Tap/long-press to position a pin ONLY inside the dedicated single-field Map Picker modal
+        // (prevents accidental clicks on embedded preview/explorer maps from overwriting Pickup)
+        if (allowCustomPinDrop && interactive && hideInternalOverlay) {
           map.on('click', (e: L.LeafletMouseEvent) => {
-            const { lat, lng } = e.latlng;
-            const nearest = findNearestAgraLocation(lat, lng);
-            
-            let friendlyName = `Agra Point near ${nearest.location.name.split('-')[0].trim()}`;
-            if (nearest.distanceKm < 0.12) {
-              friendlyName = nearest.location.name;
-            }
-
-            const customLocation: LocationPoint = {
-              name: friendlyName,
-              landmark: `Coordinates: ${lat.toFixed(4)}, ${lng.toFixed(4)} (~${nearest.distanceKm} km from ${nearest.location.name.split('-')[0].trim()})`,
-              lat,
-              lng,
-              category: 'custom',
-            };
-            
-            setSelectedPin(customLocation);
-            setCustomNameInput(customLocation.name);
-
-            // If an active mode is explicitly active, directly assign
-            const { onSelectPickup: pickCb, onSelectDropoff: dropCb, onSelectLocation: locCb, currentPinMode: mode } = latestPropsRef.current;
-            if (mode === 'pickup' && pickCb) {
-              pickCb(customLocation);
-              if (locCb) locCb(customLocation, 'from');
-            } else if (mode === 'dropoff' && dropCb) {
-              dropCb(customLocation);
-              if (locCb) locCb(customLocation, 'to');
-            }
+            handleStandalonePinDrop(e.latlng.lat, e.latlng.lng);
+          });
+          map.on('contextmenu', (e: L.LeafletMouseEvent) => {
+            handleStandalonePinDrop(e.latlng.lat, e.latlng.lng);
           });
         }
 
@@ -221,26 +369,25 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       }
     }
 
-    // ResizeObserver to seamlessly adapt when modal opens or layout changes
     const resizeObserver = new ResizeObserver(() => {
       mapInstanceRef.current?.invalidateSize();
     });
-
     if (mapContainerRef.current) {
       resizeObserver.observe(mapContainerRef.current);
     }
 
-    // Staggered invalidateSize passes for smooth rendering inside animated dialogs
     const timers = [
-      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 50),
-      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 150),
-      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 300),
-      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 600),
+      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 60),
+      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 180),
+      setTimeout(() => mapInstanceRef.current?.invalidateSize(), 400),
     ];
 
     return () => {
       resizeObserver.disconnect();
       timers.forEach(clearTimeout);
+      routeAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+      reverseAbortRef.current?.abort();
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -248,245 +395,370 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     };
   }, [interactive, allowCustomPinDrop]);
 
-  // 2. Render All Agra Pins or Specific Route
+  // 1b. Handle external focus requests (search suggestion selected / Locate Me)
+  useEffect(() => {
+    if (!focusTarget || !mapInstanceRef.current) return;
+    const key = focusTarget.key || `${focusTarget.lat.toFixed(5)}_${focusTarget.lng.toFixed(5)}_${focusTarget.zoom || 15}`;
+    if (lastFocusKeyRef.current === key) return;
+    lastFocusKeyRef.current = key;
+    mapInstanceRef.current.setView([focusTarget.lat, focusTarget.lng], focusTarget.zoom ?? 15, {
+      animate: true,
+    });
+  }, [focusTarget]);
+
+  // 2. Render Pins, Nearby Suggestions & Active Draggable Pin
   useEffect(() => {
     const map = mapInstanceRef.current;
     const pinsLayer = pinsLayerGroupRef.current;
-    const routeLayer = routeLayerGroupRef.current;
-    if (!map || !pinsLayer || !routeLayer) return;
+    const nearbyLayer = nearbyLayerGroupRef.current;
+    if (!map || !pinsLayer || !nearbyLayer) return;
 
     pinsLayer.clearLayers();
-    routeLayer.clearLayers();
+    nearbyLayer.clearLayers();
 
-    // Custom HTML Pin Generator
     const createMarkerIcon = (
-      loc: LocationPoint,
-      isPickup?: boolean,
-      isDropoff?: boolean,
-      isSelected?: boolean
+      loc: Partial<LocationPoint> & { name: string },
+      opts: {
+        isPickup?: boolean;
+        isDropoff?: boolean;
+        isActive?: boolean;
+        isClosestSaved?: boolean;
+        isNearbySaved?: boolean;
+        isNearbyLandmark?: boolean;
+        distanceLabel?: string;
+      } = {}
     ) => {
-      const meta = getCategoryMeta(loc.category);
+      const meta = getCategoryMeta(loc.category, loc.type);
       let bg = meta.color;
       let symbol = meta.icon;
-      let badgeLabel = loc.name.length > 20 ? loc.name.substring(0, 18) + '...' : loc.name;
+      let shortName = loc.name.length > 22 ? loc.name.slice(0, 20) + '…' : loc.name;
+      let showLabel = false;
+      let sizeClass = 'w-7 h-7 text-xs';
+      let ringClass = 'ring-black/15';
+      let zIndex = 10;
 
-      if (isPickup) {
-        bg = '#059669'; // Emerald Green
+      if (opts.isPickup) {
+        bg = '#059669';
         symbol = 'A';
-        badgeLabel = `Pickup: ${badgeLabel}`;
-      } else if (isDropoff) {
-        bg = '#4f46e5'; // Indigo/Purple
+        shortName = `Pickup: ${shortName}`;
+        showLabel = true;
+        sizeClass = 'w-8 h-8 text-xs';
+        ringClass = 'ring-emerald-300 scale-110';
+        zIndex = 900;
+      } else if (opts.isDropoff) {
+        bg = '#4f46e5';
         symbol = 'B';
-        badgeLabel = `Dropoff: ${badgeLabel}`;
-      } else if (isSelected) {
-        bg = '#ea580c'; // Vivid Orange
-        symbol = '📍';
+        shortName = `Drop: ${shortName}`;
+        showLabel = true;
+        sizeClass = 'w-8 h-8 text-xs';
+        ringClass = 'ring-indigo-300 scale-110';
+        zIndex = 900;
+      } else if (opts.isActive) {
+        bg = currentPinMode === 'dropoff' ? '#4f46e5' : '#059669';
+        symbol = currentPinMode === 'dropoff' ? 'B' : 'A';
+        showLabel = true;
+        shortName = 'Drag to adjust';
+        sizeClass = 'w-9 h-9 text-sm';
+        ringClass = 'ring-amber-300 scale-110';
+        zIndex = 1000;
+      } else if (opts.isClosestSaved) {
+        bg = '#0d9488';
+        symbol = '★';
+        showLabel = true;
+        shortName = opts.distanceLabel ? `Closest • ${opts.distanceLabel}` : 'Closest Pickup';
+        sizeClass = 'w-8 h-8 text-xs';
+        ringClass = 'ring-teal-300 ring-4';
+        zIndex = 700;
+      } else if (opts.isNearbySaved) {
+        bg = '#0f766e';
+        symbol = 'P';
+        sizeClass = 'w-6 h-6 text-[10px]';
+        ringClass = 'ring-teal-200';
+        zIndex = 500;
+      } else if (opts.isNearbyLandmark) {
+        bg = '#d97706';
+        symbol = '•';
+        sizeClass = 'w-5 h-5 text-xs';
+        ringClass = 'ring-amber-200';
+        zIndex = 400;
       }
-
-      const isSpecial = isPickup || isDropoff || isSelected;
 
       return L.divIcon({
         className: 'custom-map-pin',
         html: `
-          <div class="relative flex flex-col items-center group cursor-pointer" style="z-index: ${isSpecial ? 999 : 10};">
+          <div class="relative flex flex-col items-center cursor-pointer" style="z-index:${zIndex};">
             ${
-              isSpecial
-                ? `<div class="px-2.5 py-0.5 rounded-full text-[10px] font-black text-white shadow-xl mb-0.5 whitespace-nowrap border border-white/60 drop-shadow-md flex items-center gap-1" style="background-color: ${bg};">
-                    <span>${isPickup ? '📍' : isDropoff ? '🏁' : '✨'}</span>
-                    <span>${badgeLabel}</span>
-                  </div>`
+              showLabel
+                ? `<div class="px-2 py-0.5 rounded-full text-[10px] font-extrabold text-white shadow-md mb-0.5 whitespace-nowrap border border-white/80" style="background-color:${bg};">${shortName}</div>`
                 : ''
             }
-            <div 
-              class="w-7 h-7 rounded-full flex items-center justify-center text-white font-black text-xs shadow-lg border-2 border-white ring-2 ${
-                isSpecial ? 'ring-indigo-600 scale-125' : 'ring-black/15'
-              } transition-all duration-200"
-              style="background-color: ${bg};"
-            >
+            <div class="${sizeClass} rounded-full flex items-center justify-center text-white font-black shadow-md border-2 border-white ring-2 ${ringClass}" style="background-color:${bg};">
               <span>${symbol}</span>
             </div>
-            <div class="w-2 h-1.5 rounded-full bg-stone-900/35 mt-0.5"></div>
+            <div class="w-2 h-1 rounded-full bg-stone-900/30 mt-0.5"></div>
           </div>
         `,
-        iconSize: [40, 50],
-        iconAnchor: [20, 48],
+        iconSize: [44, 52],
+        iconAnchor: [22, 48],
       });
     };
 
-    // Helper to handle pin clicks
-    const handlePinClick = (loc: LocationPoint) => {
-      setSelectedPin(loc);
-      setCustomNameInput(loc.name);
-
-      const { onSelectPickup: pickCb, onSelectDropoff: dropCb, onSelectLocation: locCb, currentPinMode: mode } = latestPropsRef.current;
-      if (mode === 'pickup' && pickCb) {
-        pickCb(loc);
-        if (locCb) locCb(loc, 'from');
-      } else if (mode === 'dropoff' && dropCb) {
-        dropCb(loc);
-        if (locCb) locCb(loc, 'to');
-      }
-    };
-
-    // A. Always render From Marker if present
-    if (fromPoint) {
-      const fromLatLng: [number, number] = [fromPoint.lat, fromPoint.lng];
-      const isSel = selectedPin && selectedPin.lat === fromPoint.lat && selectedPin.lng === fromPoint.lng;
-      const fromMarker = L.marker(fromLatLng, {
-        icon: createMarkerIcon(fromPoint, true, false, isSel),
-        draggable: interactive,
-      });
-
-      fromMarker.on('click', () => handlePinClick(fromPoint));
-      fromMarker.on('dragend', (e) => {
-        const marker = e.target;
-        const pos = marker.getLatLng();
-        const nearest = findNearestAgraLocation(pos.lat, pos.lng);
-        const updatedPoint: LocationPoint = {
-          name: nearest.distanceKm < 0.15 ? nearest.location.name : `Near ${nearest.location.name.split('-')[0].trim()}`,
-          landmark: `Drag-adjusted: ~${nearest.distanceKm} km from ${nearest.location.name.split('-')[0].trim()}`,
-          lat: pos.lat,
-          lng: pos.lng,
-          category: 'custom',
-        };
-        setSelectedPin(updatedPoint);
-        setCustomNameInput(updatedPoint.name);
-        if (onSelectPickup) onSelectPickup(updatedPoint);
-        if (onSelectLocation) onSelectLocation(updatedPoint, 'from');
-      });
-
-      routeLayer.addLayer(fromMarker);
-    }
-
-    // B. Always render To Marker if present
-    if (toPoint) {
-      const toLatLng: [number, number] = [toPoint.lat, toPoint.lng];
-      const isSel = selectedPin && selectedPin.lat === toPoint.lat && selectedPin.lng === toPoint.lng;
-      const toMarker = L.marker(toLatLng, {
-        icon: createMarkerIcon(toPoint, false, true, isSel),
-        draggable: interactive,
-      });
-
-      toMarker.on('click', () => handlePinClick(toPoint));
-      toMarker.on('dragend', (e) => {
-        const marker = e.target;
-        const pos = marker.getLatLng();
-        const nearest = findNearestAgraLocation(pos.lat, pos.lng);
-        const updatedPoint: LocationPoint = {
-          name: nearest.distanceKm < 0.15 ? nearest.location.name : `Near ${nearest.location.name.split('-')[0].trim()}`,
-          landmark: `Drag-adjusted: ~${nearest.distanceKm} km from ${nearest.location.name.split('-')[0].trim()}`,
-          lat: pos.lat,
-          lng: pos.lng,
-          category: 'custom',
-        };
-        setSelectedPin(updatedPoint);
-        setCustomNameInput(updatedPoint.name);
-        if (onSelectDropoff) onSelectDropoff(updatedPoint);
-        if (onSelectLocation) onSelectLocation(updatedPoint, 'to');
-      });
-
-      routeLayer.addLayer(toMarker);
-    }
-
-    // C. If both From and To points exist, draw route dashed polyline
-    if (fromPoint && toPoint) {
-      const fromLatLng: [number, number] = [fromPoint.lat, fromPoint.lng];
-      const toLatLng: [number, number] = [toPoint.lat, toPoint.lng];
-
-      const routePolyline = L.polyline([fromLatLng, toLatLng], {
-        color: '#4f46e5',
-        weight: 5,
-        opacity: 0.95,
-        dashArray: '9, 9',
-      });
-
-      const dist = calculateDistanceKm(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng);
-      routePolyline.bindTooltip(`🛣️ ${dist} km campus route`, {
-        permanent: true,
-        direction: 'center',
-        className: 'bg-stone-900 text-white font-bold text-[10px] px-2 py-0.5 rounded-full shadow-md border-0',
-      });
-
-      routeLayer.addLayer(routePolyline);
-
-      // Only fit bounds when from/to coordinates change, avoiding view jumping during navigation
-      const routeKey = `${fromPoint.lat.toFixed(4)}_${fromPoint.lng.toFixed(4)}_${toPoint.lat.toFixed(4)}_${toPoint.lng.toFixed(4)}`;
-      if (lastFittedRouteRef.current !== routeKey) {
-        lastFittedRouteRef.current = routeKey;
-        const bounds = L.latLngBounds([fromLatLng, toLatLng]);
-        map.fitBounds(bounds, { padding: [45, 45], maxZoom: 15 });
-      }
-    }
-
-    // D. Show all Agra pinpoints if enabled
-    if (showAllAgraPins) {
-      visibleAgraLocations.forEach((loc) => {
-        const isFrom = fromPoint && Math.abs(fromPoint.lat - loc.lat) < 0.0001 && Math.abs(fromPoint.lng - loc.lng) < 0.0001;
-        const isTo = toPoint && Math.abs(toPoint.lat - loc.lat) < 0.0001 && Math.abs(toPoint.lng - loc.lng) < 0.0001;
-        const isSel = selectedPin && Math.abs(selectedPin.lat - loc.lat) < 0.0001 && Math.abs(selectedPin.lng - loc.lng) < 0.0001;
-
-        // Skip re-adding if already added as from or to marker
+    // A. Render Saved Pickup Points (when enabled and not cluttered by nearby mode)
+    if (showAllAgraPins && nearbySaved.length === 0) {
+      visibleSavedLocations.forEach((loc) => {
+        const isFrom = fromPoint && haversineMeters(fromPoint.lat, fromPoint.lng, loc.lat, loc.lng) < 15;
+        const isTo = toPoint && haversineMeters(toPoint.lat, toPoint.lng, loc.lat, loc.lng) < 15;
         if (isFrom || isTo) return;
-
+        const isSel = selectedPin && haversineMeters(selectedPin.lat, selectedPin.lng, loc.lat, loc.lng) < 15;
         const marker = L.marker([loc.lat, loc.lng], {
-          icon: createMarkerIcon(loc, false, false, isSel),
+          icon: createMarkerIcon(loc, { isActive: Boolean(isSel && !activePin) }),
         });
-
-        marker.on('click', () => handlePinClick(loc));
+        marker.on('click', () => {
+          setSelectedPin(loc);
+          setCustomNameInput(loc.name);
+          const { onSelectPickup: pCb, onSelectDropoff: dCb, onSelectLocation: lCb, currentPinMode: mode } = latestPropsRef.current;
+          if (mode === 'pickup' && pCb) {
+            pCb(loc);
+            if (lCb) lCb(loc, 'from');
+          } else if (mode === 'dropoff' && dCb) {
+            dCb(loc);
+            if (lCb) lCb(loc, 'to');
+          }
+        });
         pinsLayer.addLayer(marker);
       });
     }
 
-    // E. If selected custom dropped pin not in list and not from/to, render it explicitly
-    if (
-      selectedPin &&
-      (!fromPoint || Math.abs(fromPoint.lat - selectedPin.lat) >= 0.0001 || Math.abs(fromPoint.lng - selectedPin.lng) >= 0.0001) &&
-      (!toPoint || Math.abs(toPoint.lat - selectedPin.lat) >= 0.0001 || Math.abs(toPoint.lng - selectedPin.lng) >= 0.0001) &&
-      !visibleAgraLocations.some(
-        (l) => Math.abs(l.lat - selectedPin.lat) < 0.0001 && Math.abs(l.lng - selectedPin.lng) < 0.0001
-      )
-    ) {
-      const customMarker = L.marker([selectedPin.lat, selectedPin.lng], {
-        icon: createMarkerIcon(selectedPin, false, false, true),
+    // B. Render Nearby Suggested Saved Pickup Points (closest highlighted!)
+    nearbySaved.forEach((item, index) => {
+      const marker = L.marker([item.lat, item.lng], {
+        icon: createMarkerIcon(item.point, {
+          isClosestSaved: index === 0,
+          isNearbySaved: index > 0,
+          distanceLabel: formatDistance(item.distanceMeters),
+        }),
+      });
+      marker.bindTooltip(`${item.name} (${formatDistance(item.distanceMeters)})`, {
+        direction: 'top',
+        offset: [0, -34],
+      });
+      marker.on('click', () => {
+        if (latestPropsRef.current.onSuggestionSelect) {
+          latestPropsRef.current.onSuggestionSelect(item);
+        }
+      });
+      nearbyLayer.addLayer(marker);
+    });
+
+    // C. Render Nearby Overpass Landmarks
+    nearbyLandmarks.forEach((item) => {
+      const marker = L.marker([item.lat, item.lng], {
+        icon: createMarkerIcon(item.point, { isNearbyLandmark: true }),
+      });
+      marker.bindTooltip(`${item.name} • ${item.kindLabel} (${formatDistance(item.distanceMeters)})`, {
+        direction: 'top',
+        offset: [0, -28],
+      });
+      marker.on('click', () => {
+        if (latestPropsRef.current.onSuggestionSelect) {
+          latestPropsRef.current.onSuggestionSelect(item);
+        }
+      });
+      nearbyLayer.addLayer(marker);
+    });
+
+    // D. Active draggable pin for external picker modal
+    if (activePin) {
+      const activeMarker = L.marker([activePin.lat, activePin.lng], {
+        icon: createMarkerIcon(activePin, { isActive: true }),
         draggable: interactive,
       });
-
-      customMarker.on('dragend', (e) => {
-        const marker = e.target;
-        const pos = marker.getLatLng();
-        const nearest = findNearestAgraLocation(pos.lat, pos.lng);
-        const updatedPoint: LocationPoint = {
-          name: nearest.distanceKm < 0.15 ? nearest.location.name : `Near ${nearest.location.name.split('-')[0].trim()}`,
-          landmark: `Drag-adjusted: ~${nearest.distanceKm} km from ${nearest.location.name.split('-')[0].trim()}`,
-          lat: pos.lat,
-          lng: pos.lng,
-          category: 'custom',
-        };
-        setSelectedPin(updatedPoint);
-        setCustomNameInput(updatedPoint.name);
+      activeMarker.on('dragend', (e) => {
+        const pos = e.target.getLatLng();
+        if (latestPropsRef.current.onPinDrop) {
+          latestPropsRef.current.onPinDrop(pos.lat, pos.lng);
+        }
       });
+      pinsLayer.addLayer(activeMarker);
+    }
 
+    // E. Render selected custom pin in standalone mode
+    if (!activePin && selectedPin && !fromPoint && !toPoint) {
+      const customMarker = L.marker([selectedPin.lat, selectedPin.lng], {
+        icon: createMarkerIcon(selectedPin, { isActive: true }),
+        draggable: interactive,
+      });
+      customMarker.on('dragend', (e) => {
+        const pos = e.target.getLatLng();
+        handleStandalonePinDrop(pos.lat, pos.lng);
+      });
       pinsLayer.addLayer(customMarker);
     }
-  }, [visibleAgraLocations, fromPoint, toPoint, selectedPin, showAllAgraPins, interactive]);
+  }, [
+    visibleSavedLocations,
+    nearbySaved,
+    nearbyLandmarks,
+    activePin,
+    selectedPin,
+    fromPoint,
+    toPoint,
+    showAllAgraPins,
+    interactive,
+    currentPinMode,
+  ]);
 
-  // Center on Agra / Sharda
+  // 3. Render From / To Markers & OSRM Route (with dashed straight-line fallback)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const routeLayer = routeLayerGroupRef.current;
+    if (!map || !routeLayer) return;
+
+    routeAbortRef.current?.abort();
+    routeLayer.clearLayers();
+
+    if (activePin) {
+      setRouteStatus(null);
+      onRouteInfo?.(null);
+      return;
+    }
+
+    const createEndpointIcon = (loc: LocationPoint, kind: 'pickup' | 'dropoff') => {
+      const bg = kind === 'pickup' ? '#059669' : '#4f46e5';
+      const letter = kind === 'pickup' ? 'A' : 'B';
+      const shortName = loc.name.length > 20 ? loc.name.slice(0, 18) + '…' : loc.name;
+      return L.divIcon({
+        className: 'custom-map-pin',
+        html: `
+          <div class="relative flex flex-col items-center cursor-pointer" style="z-index:950;">
+            <div class="px-2 py-0.5 rounded-full text-[10px] font-black text-white shadow-lg mb-0.5 whitespace-nowrap border border-white/80" style="background-color:${bg};">
+              ${kind === 'pickup' ? 'Pickup' : 'Drop'}: ${shortName}
+            </div>
+            <div class="w-8 h-8 rounded-full flex items-center justify-center text-white font-black text-xs shadow-lg border-2 border-white ring-2 ${kind === 'pickup' ? 'ring-emerald-300' : 'ring-indigo-300'}" style="background-color:${bg};">${letter}</div>
+            <div class="w-2 h-1.5 rounded-full bg-stone-900/35 mt-0.5"></div>
+          </div>
+        `,
+        iconSize: [44, 52],
+        iconAnchor: [22, 48],
+      });
+    };
+
+    if (fromPoint) {
+      const fromMarker = L.marker([fromPoint.lat, fromPoint.lng], {
+        icon: createEndpointIcon(fromPoint, 'pickup'),
+        draggable: interactive && Boolean(onSelectPickup || onSelectLocation),
+      });
+      fromMarker.on('click', () => {
+        setSelectedPin(fromPoint);
+        setCustomNameInput(fromPoint.name);
+      });
+      fromMarker.on('dragend', async (e) => {
+        const pos = e.target.getLatLng();
+        await handleStandalonePinDrop(pos.lat, pos.lng);
+      });
+      routeLayer.addLayer(fromMarker);
+    }
+
+    if (toPoint) {
+      const toMarker = L.marker([toPoint.lat, toPoint.lng], {
+        icon: createEndpointIcon(toPoint, 'dropoff'),
+        draggable: interactive && Boolean(onSelectDropoff || onSelectLocation),
+      });
+      toMarker.on('click', () => {
+        setSelectedPin(toPoint);
+        setCustomNameInput(toPoint.name);
+      });
+      toMarker.on('dragend', async (e) => {
+        const pos = e.target.getLatLng();
+        await handleStandalonePinDrop(pos.lat, pos.lng);
+      });
+      routeLayer.addLayer(toMarker);
+    }
+
+    if (fromPoint && toPoint) {
+      const fromLatLng: [number, number] = [fromPoint.lat, fromPoint.lng];
+      const toLatLng: [number, number] = [toPoint.lat, toPoint.lng];
+      const directMeters = haversineMeters(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng);
+
+      // Draw immediate straight dashed line fallback so user sees connection immediately
+      const fallbackLine = L.polyline([fromLatLng, toLatLng], {
+        color: '#4f46e5',
+        weight: 4,
+        opacity: 0.75,
+        dashArray: '8, 8',
+      }).addTo(routeLayer);
+
+      const routeKey = `${fromPoint.lat.toFixed(4)}_${fromPoint.lng.toFixed(4)}_${toPoint.lat.toFixed(4)}_${toPoint.lng.toFixed(4)}`;
+      if (lastFittedRouteRef.current !== routeKey) {
+        lastFittedRouteRef.current = routeKey;
+        map.fitBounds(L.latLngBounds([fromLatLng, toLatLng]), { padding: [46, 46], maxZoom: 15 });
+      }
+
+      // Fetch real road geometry from free OSRM public server
+      const ctrl = new AbortController();
+      routeAbortRef.current = ctrl;
+      fetchDrivingRoute(fromPoint, toPoint, ctrl.signal).then((route) => {
+        if (ctrl.signal.aborted || !routeLayerGroupRef.current) return;
+        if (route && route.coordinates.length >= 2) {
+          routeLayer.removeLayer(fallbackLine);
+          const roadLine = L.polyline(route.coordinates, {
+            color: '#4f46e5',
+            weight: 5,
+            opacity: 0.9,
+          });
+          const mins = Math.max(1, Math.round(route.durationSeconds / 60));
+          roadLine.bindTooltip(`🛣️ ${formatDistance(route.distanceMeters)} • ~${mins} min`, {
+            permanent: true,
+            direction: 'center',
+            className: 'bg-stone-900 text-white font-bold text-[10px] px-2 py-0.5 rounded-full shadow-md border-0',
+          });
+          routeLayer.addLayer(roadLine);
+          const info = {
+            distanceMeters: route.distanceMeters,
+            durationSeconds: route.durationSeconds,
+            isFallback: false,
+          };
+          setRouteStatus(info);
+          onRouteInfo?.(info);
+        } else {
+          fallbackLine.bindTooltip(`📏 ${formatDistance(directMeters)} direct`, {
+            permanent: true,
+            direction: 'center',
+            className: 'bg-stone-800 text-white font-bold text-[10px] px-2 py-0.5 rounded-full shadow-md border-0',
+          });
+          const info = { distanceMeters: directMeters, durationSeconds: 0, isFallback: true };
+          setRouteStatus(info);
+          onRouteInfo?.(info);
+        }
+      });
+    } else {
+      setRouteStatus(null);
+      onRouteInfo?.(null);
+    }
+  }, [fromPoint, toPoint, activePin, interactive]);
+
   const handleResetView = () => {
     if (!mapInstanceRef.current) return;
-    mapInstanceRef.current.setView(SHARDA_AGRA_COORDS, 12, { animate: true });
-    setSelectedPin(null);
+    if (fromPoint && toPoint) {
+      mapInstanceRef.current.fitBounds(
+        L.latLngBounds([
+          [fromPoint.lat, fromPoint.lng],
+          [toPoint.lat, toPoint.lng],
+        ]),
+        { padding: [44, 44], maxZoom: 15 }
+      );
+    } else {
+      mapInstanceRef.current.setView(SERVICE_AREA.center, SERVICE_AREA.defaultZoom, { animate: true });
+    }
   };
 
-  // Center on Selected Pin
   const handleZoomToPin = (pin: LocationPoint) => {
-    if (!mapInstanceRef.current) return;
-    mapInstanceRef.current.setView([pin.lat, pin.lng], 16, { animate: true });
+    mapInstanceRef.current?.setView([pin.lat, pin.lng], 16, { animate: true });
   };
 
-  // Live Geolocation / Locate Me
   const handleLocateMe = () => {
-    if (!navigator.geolocation) {
-      alert('Geolocation is not supported by your browser.');
+    setMapNotice(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setMapNotice('Location is not supported on this browser. Please search or tap the map instead.');
       return;
     }
 
@@ -495,127 +767,144 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       (pos) => {
         setIsLocating(false);
         const { latitude, longitude } = pos.coords;
-        const nearest = findNearestAgraLocation(latitude, longitude);
-        const userLoc: LocationPoint = {
-          name: `My Live Location (near ${nearest.location.name})`,
-          landmark: `Approx. ${nearest.distanceKm} km from ${nearest.location.name}`,
-          lat: latitude,
-          lng: longitude,
-          category: 'custom',
-        };
-        setSelectedPin(userLoc);
+        if (!isInsideServiceArea(latitude, longitude)) {
+          setMapNotice(SERVICE_AREA.messages.outsideGps);
+          mapInstanceRef.current?.setView(SERVICE_AREA.center, SERVICE_AREA.defaultZoom, { animate: true });
+          return;
+        }
         mapInstanceRef.current?.setView([latitude, longitude], 15, { animate: true });
+        handleStandalonePinDrop(latitude, longitude);
       },
-      () => {
+      (err) => {
         setIsLocating(false);
-        // Fallback zoom to Sharda Agra
-        mapInstanceRef.current?.setView(SHARDA_AGRA_COORDS, 14, { animate: true });
-        const shardaPoint = CAMPUS_LOCATIONS[0];
-        setSelectedPin(shardaPoint);
+        if (err.code === err.PERMISSION_DENIED) {
+          setMapNotice('Location permission denied. Enable it in browser settings, or search / tap the map.');
+        } else if (err.code === err.TIMEOUT) {
+          setMapNotice('Location timed out. Try again or tap the map directly.');
+        } else {
+          setMapNotice('Could not get your current location. Search or tap the map to drop a pin.');
+        }
       },
       { timeout: 8000, enableHighAccuracy: true }
     );
   };
 
-  // Calculate distance from Sharda University Agra for the selected pin
-  const distanceToSharda = selectedPin
-    ? calculateDistanceKm(
-        SHARDA_AGRA_COORDS[0],
-        SHARDA_AGRA_COORDS[1],
-        selectedPin.lat,
-        selectedPin.lng
-      )
-    : 0;
+  const handlePickRemoteSuggestion = (item: PlaceSuggestion) => {
+    if (!isInsideServiceArea(item.lat, item.lng)) {
+      setMapNotice(SERVICE_AREA.messages.outsideArea);
+      return;
+    }
+    const pt = normalizeLocationPoint({
+      name: item.name,
+      landmark: item.subtitle,
+      address: item.address,
+      lat: item.lat,
+      lng: item.lng,
+      type: item.type,
+      category: item.category,
+    });
+    setSelectedPin(pt);
+    setCustomNameInput(pt.name);
+    setSearchQuery('');
+    setRemoteResults([]);
+    mapInstanceRef.current?.setView([pt.lat, pt.lng], 15, { animate: true });
+    if (onPinDrop) onPinDrop(pt.lat, pt.lng);
+    if (!hideInternalOverlay && !onPinDrop) {
+      if (currentPinMode === 'pickup' && onSelectPickup) {
+        onSelectPickup(pt);
+        if (onSelectLocation) onSelectLocation(pt, 'from');
+      } else if (currentPinMode === 'dropoff' && onSelectDropoff) {
+        onSelectDropoff(pt);
+        if (onSelectLocation) onSelectLocation(pt, 'to');
+      }
+    }
+  };
 
   return (
-    <div className={`relative overflow-hidden shadow-sm border border-stone-200/90 bg-slate-100 flex flex-col min-h-[240px] ${showSearchAndFilters ? 'has-map-search' : ''} ${className}`}>
-      
-      {/* MAP TOP CONTROLS & PIN SEARCH BAR */}
-      {showSearchAndFilters && (
-        <div className="absolute top-2.5 left-2.5 right-2.5 z-20 space-y-1.5 pointer-events-auto">
-          
-          {/* Quick Search across every pin in Agra */}
-          <div className="flex items-center gap-1.5 bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-md border border-stone-200">
-            <Search className="w-4 h-4 text-indigo-500 shrink-0" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Find any pinpoint in Agra (e.g. Sikandra, Cantt, Bhagwan Talkies)..."
-              className="w-full text-xs text-stone-800 placeholder-stone-400 bg-transparent focus:outline-none"
-            />
-            {searchQuery && (
+    <div
+      className={`relative isolate z-0 overflow-hidden shadow-sm border border-stone-200/90 bg-slate-100 flex flex-col min-h-[200px] ${
+        showSearchAndFilters && !hideInternalOverlay ? 'has-map-search' : ''
+      } ${className}`}
+    >
+      {/* STANDALONE MAP SEARCH & FILTERS */}
+      {showSearchAndFilters && !hideInternalOverlay && (
+        <div className="absolute top-2.5 left-2.5 right-2.5 z-[450] space-y-1.5 pointer-events-auto">
+          <div className="relative">
+            <div className="flex items-center gap-1.5 bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-md border border-stone-200">
+              {isSearching ? (
+                <Loader2 className="w-4 h-4 text-indigo-500 animate-spin shrink-0" />
+              ) : (
+                <Search className="w-4 h-4 text-indigo-500 shrink-0" />
+              )}
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setMapNotice(null);
+                }}
+                placeholder={`Search any place in ${SERVICE_AREA.name}...`}
+                className="w-full text-xs text-stone-800 placeholder-stone-400 bg-transparent focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setRemoteResults([]);
+                  }}
+                  className="text-stone-400 hover:text-stone-600 p-0.5 text-xs cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  ✕
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="text-stone-400 hover:text-stone-600 p-0.5 text-xs"
-              >
-                ✕
-              </button>
-            )}
-
-            {/* Locate Me button */}
-            <button
-              type="button"
-              onClick={handleLocateMe}
-              className={`p-1.5 rounded-xl transition-colors shrink-0 ${
-                isLocating
-                  ? 'bg-indigo-600 text-white animate-spin'
-                  : 'bg-stone-100 hover:bg-indigo-50 text-stone-600 hover:text-indigo-600'
-              }`}
-              title="Locate my position in Agra"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Filter Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsExpandedFilters(!isExpandedFilters)}
-              className={`p-1.5 rounded-xl transition-colors shrink-0 text-xs font-bold flex items-center gap-0.5 ${
-                selectedCategory !== 'all' || isExpandedFilters
-                  ? 'bg-indigo-100 text-indigo-700'
-                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
-              }`}
-              title="Toggle category filters"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              {isExpandedFilters ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          </div>
-
-          {/* Pin Mode Switcher (When both pickup and dropoff callbacks or handlers are provided) */}
-          {(onSelectPickup && onSelectDropoff) && (
-            <div className="flex items-center gap-1.5 bg-white/90 backdrop-blur-md p-1 rounded-2xl shadow-sm border border-stone-200">
-              <button
-                type="button"
-                onClick={() => handleSetPinMode('pickup')}
-                className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
-                  currentPinMode === 'pickup'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-stone-600 hover:bg-stone-100'
+                onClick={handleLocateMe}
+                className={`p-1.5 rounded-xl transition-colors shrink-0 cursor-pointer ${
+                  isLocating
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-stone-100 hover:bg-indigo-50 text-stone-600 hover:text-indigo-600'
                 }`}
+                title="Use my current location"
+                aria-label="Use my current location"
               >
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                <span>Pickup (A)</span>
+                <Navigation className={`w-3.5 h-3.5 ${isLocating ? 'animate-pulse' : ''}`} />
               </button>
-
               <button
                 type="button"
-                onClick={() => handleSetPinMode('dropoff')}
-                className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
-                  currentPinMode === 'dropoff'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-stone-600 hover:bg-stone-100'
+                onClick={() => setIsExpandedFilters(!isExpandedFilters)}
+                className={`p-1.5 rounded-xl transition-colors shrink-0 text-xs font-bold flex items-center gap-0.5 cursor-pointer ${
+                  selectedCategory !== 'all' || isExpandedFilters
+                    ? 'bg-indigo-100 text-indigo-700'
+                    : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                 }`}
+                title="Toggle saved pickup filters"
+                aria-label="Toggle saved pickup filters"
               >
-                <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
-                <span>Dropoff (B)</span>
+                <Layers className="w-3.5 h-3.5" />
+                {isExpandedFilters ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
               </button>
             </div>
-          )}
 
-          {/* Category Pills (Expandable or Quick View) */}
+            {remoteResults.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white rounded-2xl shadow-xl border border-stone-200 max-h-48 overflow-y-auto divide-y divide-stone-100 z-50">
+                {remoteResults.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handlePickRemoteSuggestion(item)}
+                    className="w-full px-3 py-2 text-left hover:bg-indigo-50/60 transition-colors cursor-pointer"
+                  >
+                    <div className="text-xs font-bold text-stone-900 truncate">{item.name}</div>
+                    <div className="text-[10px] text-stone-500 truncate">{item.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {isExpandedFilters && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar pt-0.5">
               {AGRA_LOCATION_CATEGORIES.map((cat) => (
@@ -623,10 +912,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap shadow-xs transition-all flex items-center gap-1 ${
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap shadow-xs transition-all flex items-center gap-1 cursor-pointer ${
                     selectedCategory === cat.id
-                      ? 'bg-indigo-600 text-white scale-102 ring-1 ring-white'
-                      : 'bg-white/90 text-stone-700 hover:bg-white border border-stone-200/80'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white/95 text-stone-700 hover:bg-white border border-stone-200/80'
                   }`}
                 >
                   <span>{cat.icon}</span>
@@ -636,152 +925,59 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             </div>
           )}
 
+          {mapNotice && (
+            <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-2.5 py-1.5 text-[11px] font-medium shadow-sm">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="truncate">{mapNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapNotice(null)}
+                className="text-amber-700 hover:text-amber-900 font-bold cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* LEAFLET MAP CANVAS */}
       <div
         ref={mapContainerRef}
-        className="h-full w-full flex-1 min-h-[220px] relative"
+        className="h-full w-full flex-1 min-h-[180px] relative"
         style={{ zIndex: 1 }}
       />
 
-      {/* Floating Pin Count & Quick Reset Badge */}
-      <div className={`absolute right-2.5 z-20 flex flex-col items-end gap-1 pointer-events-auto transition-all duration-200 ${
-        showSearchAndFilters
-          ? isExpandedFilters
-            ? 'top-32'
-            : (onSelectPickup && onSelectDropoff)
-            ? 'top-26'
-            : 'top-16'
-          : 'top-2.5'
-      }`}>
-        <button
-          type="button"
-          onClick={handleResetView}
-          className="bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-xl text-[10px] font-bold text-stone-700 shadow-sm border border-stone-200 hover:bg-stone-50 flex items-center gap-1 cursor-pointer"
-          title="Zoom out to whole Agra city"
+      {/* Quick Reset Button */}
+      {!hideInternalOverlay && (
+        <div
+          className={`absolute right-2.5 z-[420] flex flex-col items-end gap-1 pointer-events-auto ${
+            showSearchAndFilters
+              ? isExpandedFilters
+                ? 'top-32'
+                : 'top-16'
+              : 'top-2.5'
+          }`}
         >
-          <Compass className="w-3 h-3 text-indigo-600" />
-          <span>Reset Agra</span>
-        </button>
-
-        <span className="bg-stone-900/80 backdrop-blur-xs text-white px-2 py-0.5 rounded-full text-[9px] font-semibold shadow-xs">
-          {visibleAgraLocations.length} Agra Pinpoints
-        </span>
-      </div>
-
-      {/* ACTIVE SELECTED PIN DETAIL DRAWER / BOTTOM CARD */}
-      {selectedPin && (
-        <div className="absolute bottom-2.5 left-2.5 right-2.5 z-30 bg-white/95 backdrop-blur-md rounded-2xl p-3.5 shadow-xl border border-stone-200 space-y-2.5 pointer-events-auto animate-in fade-in slide-in-from-bottom-2 duration-200">
-          
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-              <div
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-sm shadow-xs shrink-0 mt-0.5 text-white"
-                style={{ backgroundColor: getCategoryMeta(selectedPin.category).color }}
-              >
-                {getCategoryMeta(selectedPin.category).icon}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {selectedPin.category === 'custom' ? (
-                    <input
-                      type="text"
-                      value={customNameInput}
-                      onChange={(e) => {
-                        setCustomNameInput(e.target.value);
-                        setSelectedPin((prev) => prev ? { ...prev, name: e.target.value } : null);
-                      }}
-                      className="font-heading font-extrabold text-xs text-stone-900 bg-stone-50 border border-stone-200 rounded-lg px-2 py-0.5 w-full focus:outline-indigo-500 focus:bg-white"
-                      placeholder="Name this Agra spot..."
-                    />
-                  ) : (
-                    <h4 className="font-heading font-extrabold text-xs text-stone-900 truncate">
-                      {selectedPin.name}
-                    </h4>
-                  )}
-                  <span
-                    className="text-[9px] font-extrabold px-1.5 py-0.2 rounded-md text-white uppercase tracking-wider"
-                    style={{ backgroundColor: getCategoryMeta(selectedPin.category).color }}
-                  >
-                    {getCategoryMeta(selectedPin.category).label}
-                  </span>
-                </div>
-                <p className="text-[11px] text-stone-500 truncate mt-0.5">
-                  {selectedPin.landmark}
-                </p>
-                <p className="text-[10px] text-indigo-600 font-semibold mt-0.5 flex items-center gap-1">
-                  <span>📍 {distanceToSharda} km from Sharda University Agra Campus</span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => handleZoomToPin(selectedPin)}
-                className="p-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600 transition-colors"
-                title="Zoom into this location"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedPin(null)}
-                className="p-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-400 hover:text-stone-700 transition-colors"
-                title="Dismiss details"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Action Buttons: Set as Pickup, Set as Dropoff */}
-          {(onSelectPickup || onSelectDropoff || onSelectLocation) && (
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-stone-100">
-              {(onSelectPickup || onSelectLocation) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const finalPoint = { ...selectedPin, name: customNameInput.trim() || selectedPin.name };
-                    if (onSelectPickup) onSelectPickup(finalPoint);
-                    if (onSelectLocation) onSelectLocation(finalPoint, 'from');
-                  }}
-                  className="py-2 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  <span>Set as Pickup (A)</span>
-                </button>
-              )}
-
-              {(onSelectDropoff || onSelectLocation) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const finalPoint = { ...selectedPin, name: customNameInput.trim() || selectedPin.name };
-                    if (onSelectDropoff) onSelectDropoff(finalPoint);
-                    if (onSelectLocation) onSelectLocation(finalPoint, 'to');
-                  }}
-                  className="py-2 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  <span>Set as Dropoff (B)</span>
-                </button>
-              )}
-            </div>
+          <button
+            type="button"
+            onClick={handleResetView}
+            className="bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-xl text-[10px] font-bold text-stone-700 shadow-sm border border-stone-200 hover:bg-stone-50 flex items-center gap-1 cursor-pointer"
+            title="Fit route or reset to campus"
+          >
+            <Compass className="w-3 h-3 text-indigo-600" />
+            <span>{fromPoint && toPoint ? 'Fit Route' : 'Reset'}</span>
+          </button>
+          {routeStatus && (
+            <span className="bg-stone-900/80 text-white px-2 py-0.5 rounded-full text-[9px] font-semibold shadow-xs">
+              {formatDistance(routeStatus.distanceMeters)}
+              {routeStatus.isFallback ? ' direct' : ' road'}
+            </span>
           )}
-
         </div>
       )}
-
-      {/* Tap anywhere hint footer */}
-      {allowCustomPinDrop && !selectedPin && (
-        <div className="absolute bottom-2 left-2.5 z-20 pointer-events-none text-[10px] text-stone-600 bg-white/85 backdrop-blur-xs px-2 py-0.5 rounded-lg shadow-xs border border-stone-200/80">
-          💡 Tap any pin or anywhere in Agra to inspect or set location
-        </div>
-      )}
-
     </div>
   );
 };

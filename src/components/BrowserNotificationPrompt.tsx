@@ -75,21 +75,9 @@ export const BrowserNotificationPrompt: React.FC<BrowserNotificationPromptProps>
     );
   }
 
-  // If permission is already granted, show an unobtrusive control bar
+  // Don't show a persistent status banner once permission is already granted
   if (permission === 'granted') {
-    return (
-      <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-        <div className="flex items-center gap-2 text-emerald-900 font-medium">
-          <div className="p-1.5 bg-emerald-600 text-white rounded-lg">
-            <Bell className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <span className="font-bold">Local Browser Notifications Active: </span>
-            <span className="text-emerald-800">15-min departure prompts & ride accept popups enabled</span>
-          </div>
-        </div>
-      </div>
-    );
+    return null;
   }
 
   // If permission is default, display clear call-to-action banner

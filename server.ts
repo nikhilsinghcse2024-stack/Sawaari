@@ -13,6 +13,7 @@ import {
   UserBlock,
   AppNotification
 } from "./src/types";
+import { SERVICE_AREA, isInsideServiceArea } from "./src/config/serviceArea";
 
 const app = express();
 const PORT = 3000;
@@ -1574,11 +1575,28 @@ app.get("/api/users/:id", (req, res) => {
 
 // 3. Rides: Search & Filter
 app.get("/api/rides", (req, res) => {
-  const { from, to, date, vehicleType, femaleOnly, minPrice, maxPrice, timeWindow, currentUserId } = req.query;
+  const { from, to, fromLat, fromLng, toLat, toLng, radiusKm, date, vehicleType, femaleOnly, minPrice, maxPrice, timeWindow, currentUserId } = req.query;
   const db = loadDb();
   syncRideStatuses(db);
 
-  const nowMs = Date.now();
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const haversineKmLocal = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+
+  const parsedFromLat = fromLat !== undefined ? Number(fromLat) : NaN;
+  const parsedFromLng = fromLng !== undefined ? Number(fromLng) : NaN;
+  const parsedToLat = toLat !== undefined ? Number(toLat) : NaN;
+  const parsedToLng = toLng !== undefined ? Number(toLng) : NaN;
+  const activeRadiusKm = Math.max(0.2, Number(radiusKm) || 2);
+  const hasFromCoords = Number.isFinite(parsedFromLat) && Number.isFinite(parsedFromLng);
+  const hasToCoords = Number.isFinite(parsedToLat) && Number.isFinite(parsedToLng);
 
   // Find blocked users by or of current user
   let blockedIds = new Set<string>();
@@ -1595,6 +1613,18 @@ app.get("/api/rides", (req, res) => {
       return false;
     }
 
+    // Keep rides inside Agra bounds; legacy rides with missing coords stay visible safely
+    const rFromLat = Number(r.fromLocation?.lat);
+    const rFromLng = Number(r.fromLocation?.lng);
+    const rToLat = Number(r.toLocation?.lat);
+    const rToLng = Number(r.toLocation?.lng);
+    if (Number.isFinite(rFromLat) && Number.isFinite(rFromLng) && !isInsideServiceArea(rFromLat, rFromLng)) {
+      return false;
+    }
+    if (Number.isFinite(rToLat) && Number.isFinite(rToLng) && !isInsideServiceArea(rToLat, rToLng)) {
+      return false;
+    }
+
     // Exclude rides where driver is blocked
     if (blockedIds.has(r.driverId)) return false;
 
@@ -1608,11 +1638,16 @@ app.get("/api/rides", (req, res) => {
     if (minPrice && r.pricePerSeat < Number(minPrice)) return false;
     if (maxPrice && r.pricePerSeat > Number(maxPrice)) return false;
 
-    // Filter by From (checks name, landmark, and tokens)
-    if (from && typeof from === "string" && from.trim() !== "") {
+    // Filter by From (radius match when coords given, else text match)
+    if (hasFromCoords) {
+      const rLat = Number(r.fromLocation?.lat);
+      const rLng = Number(r.fromLocation?.lng);
+      if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return false;
+      if (haversineKmLocal(parsedFromLat, parsedFromLng, rLat, rLng) > activeRadiusKm) return false;
+    } else if (from && typeof from === "string" && from.trim() !== "") {
       const q = from.toLowerCase().trim();
-      const name = (r.fromLocation.name || "").toLowerCase();
-      const landmark = (r.fromLocation.landmark || "").toLowerCase();
+      const name = (r.fromLocation?.name || "").toLowerCase();
+      const landmark = (r.fromLocation?.landmark || "").toLowerCase();
       const directMatch = name.includes(q) || landmark.includes(q) || q.includes(name);
       if (!directMatch) {
         const tokens = q.split(/[\s,-]+/).filter((t) => t.length > 2 && !["the", "and", "near", "road", "gate"].includes(t));
@@ -1621,11 +1656,16 @@ app.get("/api/rides", (req, res) => {
       }
     }
 
-    // Filter by To (checks name, landmark, and tokens)
-    if (to && typeof to === "string" && to.trim() !== "") {
+    // Filter by To (radius match when coords given, else text match)
+    if (hasToCoords) {
+      const rLat = Number(r.toLocation?.lat);
+      const rLng = Number(r.toLocation?.lng);
+      if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return false;
+      if (haversineKmLocal(parsedToLat, parsedToLng, rLat, rLng) > activeRadiusKm) return false;
+    } else if (to && typeof to === "string" && to.trim() !== "") {
       const q = to.toLowerCase().trim();
-      const name = (r.toLocation.name || "").toLowerCase();
-      const landmark = (r.toLocation.landmark || "").toLowerCase();
+      const name = (r.toLocation?.name || "").toLowerCase();
+      const landmark = (r.toLocation?.landmark || "").toLowerCase();
       const directMatch = name.includes(q) || landmark.includes(q) || q.includes(name);
       if (!directMatch) {
         const tokens = q.split(/[\s,-]+/).filter((t) => t.length > 2 && !["the", "and", "near", "road", "gate"].includes(t));
@@ -1653,8 +1693,15 @@ app.get("/api/rides", (req, res) => {
     return true;
   });
 
-  // Sort by soonest departure time
-  filtered.sort((a, b) => new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime());
+  if (hasFromCoords) {
+    filtered.sort(
+      (a, b) =>
+        haversineKmLocal(parsedFromLat, parsedFromLng, Number(a.fromLocation?.lat), Number(a.fromLocation?.lng)) -
+        haversineKmLocal(parsedFromLat, parsedFromLng, Number(b.fromLocation?.lat), Number(b.fromLocation?.lng))
+    );
+  } else {
+    filtered.sort((a, b) => new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime());
+  }
 
   res.json({ rides: filtered });
 });
@@ -1705,6 +1752,16 @@ app.post("/api/rides", (req, res) => {
 
   if (!fromLocation || !toLocation || !departureTime || !vehicleType) {
     return res.status(400).json({ error: "Missing required ride details" });
+  }
+  const fLat = Number(fromLocation?.lat);
+  const fLng = Number(fromLocation?.lng);
+  const tLat = Number(toLocation?.lat);
+  const tLng = Number(toLocation?.lng);
+  if (
+    !isInsideServiceArea(fLat, fLng) ||
+    !isInsideServiceArea(tLat, tLng)
+  ) {
+    return res.status(400).json({ error: SERVICE_AREA.messages.publishOutside });
   }
 
   // Validate that departure time is in the future (with 5 min buffer for network & review delay)
